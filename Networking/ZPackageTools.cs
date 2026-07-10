@@ -3,7 +3,6 @@ using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using HarmonyLib;
-using UnityEngine;
 
 namespace SkadiNet
 {
@@ -12,20 +11,15 @@ namespace SkadiNet
         internal const int CompressionMagic = 0x434E4B53; // "SKNC" little-endian
         internal const int CompressionProtocol = 1;
         internal const int CompressionAlgoDeflate = 1;
+        private const int MaxDecompressedPackageBytes = 64 * 1024 * 1024;
+        private const int InflateBufferBytes = 81920;
 
         private static ConstructorInfo _ctorEmpty;
         private static ConstructorInfo _ctorBytes;
         private static MethodInfo _writeInt;
-        private static MethodInfo _writeUInt16;
-        private static MethodInfo _writeByte;
-        private static MethodInfo _writeFloat;
-        private static MethodInfo _writeLong;
         private static MethodInfo _writeString;
         private static MethodInfo _writeByteArray;
-        private static MethodInfo _writeVector3;
-        private static MethodInfo _writeZdoId;
         private static MethodInfo _readInt;
-        private static MethodInfo _readByte;
         private static MethodInfo _readByteArray;
         private static MethodInfo _readString;
         private static MethodInfo _getArray;
@@ -43,17 +37,10 @@ namespace SkadiNet
             _ctorBytes = AccessTools.Constructor(t, new[] { typeof(byte[]) });
 
             _writeInt = AccessTools.Method(t, "Write", new[] { typeof(int) });
-            _writeUInt16 = AccessTools.Method(t, "Write", new[] { typeof(ushort) });
-            _writeByte = AccessTools.Method(t, "Write", new[] { typeof(byte) });
-            _writeFloat = AccessTools.Method(t, "Write", new[] { typeof(float) });
-            _writeLong = AccessTools.Method(t, "Write", new[] { typeof(long) });
             _writeString = AccessTools.Method(t, "Write", new[] { typeof(string) });
             _writeByteArray = AccessTools.Method(t, "Write", new[] { typeof(byte[]) });
-            _writeVector3 = AccessTools.Method(t, "Write", new[] { typeof(Vector3) });
-            _writeZdoId = ReflectionCache.ZDOIDType != null ? AccessTools.Method(t, "Write", new[] { ReflectionCache.ZDOIDType }) : null;
 
             _readInt = AccessTools.Method(t, "ReadInt");
-            _readByte = AccessTools.Method(t, "ReadByte");
             _readByteArray = AccessTools.Method(t, "ReadByteArray", Type.EmptyTypes);
             _readString = AccessTools.Method(t, "ReadString");
             _getArray = AccessTools.Method(t, "GetArray");
@@ -74,35 +61,6 @@ namespace SkadiNet
             object pkg = NewPackage();
             _loadBytes?.Invoke(pkg, new object[] { bytes });
             return pkg;
-        }
-
-        internal static bool TryAppendPackagePayload(object target, object source)
-        {
-            if (target == null || source == null || _writeByte == null || _loadBytes == null || _getArray == null)
-                return false;
-
-            byte[] before = GetArray(target);
-            int oldPos = GetPos(target);
-            byte[] payload = GetArray(source);
-            if (payload == null || payload.Length == 0)
-                return false;
-
-            try
-            {
-                for (int i = 0; i < payload.Length; i++)
-                    WriteByte(target, payload[i]);
-                return true;
-            }
-            catch
-            {
-                try
-                {
-                    _loadBytes.Invoke(target, new object[] { before ?? Array.Empty<byte>() });
-                    SetPos(target, oldPos);
-                }
-                catch { }
-                return false;
-            }
         }
 
         internal static int Size(object pkg)
@@ -130,87 +88,70 @@ namespace SkadiNet
         }
 
         internal static void WriteInt(object pkg, int v) => _writeInt.Invoke(pkg, new object[] { v });
-        internal static void WriteUShort(object pkg, ushort v) => _writeUInt16.Invoke(pkg, new object[] { v });
-        internal static void WriteByte(object pkg, byte v) => _writeByte.Invoke(pkg, new object[] { v });
-        internal static void WriteFloat(object pkg, float v) => _writeFloat.Invoke(pkg, new object[] { v });
-        internal static void WriteLong(object pkg, long v) => _writeLong.Invoke(pkg, new object[] { v });
         internal static void WriteString(object pkg, string v) => _writeString.Invoke(pkg, new object[] { v ?? string.Empty });
         internal static void WriteByteArray(object pkg, byte[] v) => _writeByteArray.Invoke(pkg, new object[] { v ?? Array.Empty<byte>() });
-        internal static void WriteVector3(object pkg, Vector3 v) => _writeVector3.Invoke(pkg, new object[] { v });
-        internal static void WriteZdoId(object pkg, object zdoId) => _writeZdoId.Invoke(pkg, new[] { zdoId });
 
         internal static int ReadInt(object pkg) => (int)_readInt.Invoke(pkg, null);
-        internal static byte ReadByte(object pkg) => (byte)_readByte.Invoke(pkg, null);
         internal static string ReadString(object pkg) => (string)_readString.Invoke(pkg, null);
         internal static byte[] ReadByteArray(object pkg) => _readByteArray.Invoke(pkg, null) as byte[] ?? Array.Empty<byte>();
 
         internal static bool TryBuildCompressedPackage(object original, out object compressedPackage)
         {
             compressedPackage = null;
-            try
-            {
-                byte[] raw = GetArray(original);
-                if (raw == null || raw.Length < Math.Max(64, EffectiveConfig.CompressionThresholdBytes))
-                    return false;
-                if (LooksCompressed(original))
-                    return false;
-
-                byte[] compressed = Deflate(raw);
-                if (compressed == null || compressed.Length <= 0)
-                    return false;
-
-                float ratio = compressed.Length / (float)Math.Max(1, raw.Length);
-                if (ratio >= EffectiveConfig.CompressionMinUsefulRatio)
-                    return false;
-
-                object wrapper = NewPackage();
-                WriteInt(wrapper, CompressionMagic);
-                WriteInt(wrapper, CompressionProtocol);
-                WriteInt(wrapper, CompressionAlgoDeflate);
-                WriteInt(wrapper, raw.Length);
-                WriteByteArray(wrapper, compressed);
-                compressedPackage = wrapper;
-                return true;
-            }
-            catch (Exception ex)
-            {
-                if (ModConfig.DebugLogging.Value) Plugin.Log.LogWarning($"Compression encode failed: {ex.Message}");
+            byte[] raw = GetArray(original);
+            if (raw == null || raw.Length < Math.Max(64, EffectiveConfig.CompressionThresholdBytes) || raw.Length > MaxDecompressedPackageBytes)
                 return false;
-            }
+            if (LooksCompressed(original))
+                return false;
+
+            byte[] compressed = Deflate(raw);
+            if (compressed == null || compressed.Length <= 0)
+                return false;
+
+            float ratio = compressed.Length / (float)Math.Max(1, raw.Length);
+            if (ratio >= EffectiveConfig.CompressionMinUsefulRatio)
+                return false;
+
+            object wrapper = NewPackage();
+            WriteInt(wrapper, CompressionMagic);
+            WriteInt(wrapper, CompressionProtocol);
+            WriteInt(wrapper, CompressionAlgoDeflate);
+            WriteInt(wrapper, raw.Length);
+            WriteByteArray(wrapper, compressed);
+            compressedPackage = wrapper;
+            return true;
         }
 
         internal static bool TryDecompressPackage(object maybeCompressed, out object rawPackage)
         {
             rawPackage = maybeCompressed;
             if (maybeCompressed == null) return false;
+            if (Size(maybeCompressed) < sizeof(int)) return false;
 
             int oldPos = GetPos(maybeCompressed);
             try
             {
                 SetPos(maybeCompressed, 0);
                 if (ReadInt(maybeCompressed) != CompressionMagic)
-                {
-                    SetPos(maybeCompressed, oldPos);
                     return false;
-                }
 
                 int protocol = ReadInt(maybeCompressed);
                 int algo = ReadInt(maybeCompressed);
                 int originalSize = ReadInt(maybeCompressed);
                 byte[] compressed = ReadByteArray(maybeCompressed);
 
-                if (protocol != CompressionProtocol || algo != CompressionAlgoDeflate || originalSize < 0)
+                if (protocol != CompressionProtocol || algo != CompressionAlgoDeflate || originalSize <= 0 || originalSize > MaxDecompressedPackageBytes)
                     throw new InvalidDataException($"Unsupported SkadiNet compression header protocol={protocol}, algo={algo}, size={originalSize}");
+                if (compressed == null || compressed.Length <= 0)
+                    throw new InvalidDataException("SkadiNet compression payload is empty.");
 
                 byte[] raw = Inflate(compressed, originalSize);
                 rawPackage = NewPackage(raw);
                 return true;
             }
-            catch (Exception ex)
+            finally
             {
                 SetPos(maybeCompressed, oldPos);
-                if (ModConfig.DebugLogging.Value) Plugin.Log.LogWarning($"Compression decode failed: {ex.Message}");
-                return false;
             }
         }
 
@@ -242,11 +183,21 @@ namespace SkadiNet
         {
             using (var input = new MemoryStream(compressed))
             using (var ds = new DeflateStream(input, CompressionMode.Decompress))
-            using (var output = new MemoryStream(expectedSize > 0 ? expectedSize : 0))
+            using (var output = new MemoryStream(Math.Min(expectedSize, 1024 * 1024)))
             {
-                ds.CopyTo(output);
+                var buffer = new byte[InflateBufferBytes];
+                int total = 0;
+                int read;
+                while ((read = ds.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    total += read;
+                    if (total > expectedSize || total > MaxDecompressedPackageBytes)
+                        throw new InvalidDataException($"Inflated payload exceeds declared size {expectedSize}.");
+                    output.Write(buffer, 0, read);
+                }
+
                 byte[] raw = output.ToArray();
-                if (expectedSize > 0 && raw.Length != expectedSize)
+                if (raw.Length != expectedSize)
                     throw new InvalidDataException($"Inflated size mismatch expected={expectedSize}, actual={raw.Length}");
                 return raw;
             }

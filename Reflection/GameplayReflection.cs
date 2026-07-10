@@ -4,10 +4,6 @@ namespace SkadiNet
 {
     internal static class GameplayReflection
     {
-        internal static void Initialize()
-        {
-        }
-
         internal static object GetZdoFromNView(object nview)
         {
             if (nview == null) return null;

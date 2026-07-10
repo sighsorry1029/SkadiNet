@@ -5,12 +5,12 @@ using HarmonyLib;
 
 namespace SkadiNet
 {
-    [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
+    [BepInPlugin(PluginGuid, PluginName, ModVersion)]
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string PluginGuid = "sighsorry.SkadiNet";
         public const string PluginName = "SkadiNet";
-        public const string PluginVersion = "1.0.1";
+        public const string ModVersion = "1.0.3";
 
         internal static ManualLogSource Log;
         private Harmony _harmony;
@@ -39,7 +39,7 @@ namespace SkadiNet
             _harmony = new Harmony(PluginGuid);
             _harmony.PatchAll(typeof(Plugin).Assembly);
 
-            Log.LogInfo($"{PluginName} {PluginVersion} loaded. Stable core: adaptive scheduler, queue patch, micro-update reducer, peer quality, adaptive client ownership, optional client stutter guard. ServerSync config lock={(ModConfig.LockServerConfig.Value ? "on" : "off")}. Slider-gated features: scheduler={(EffectiveConfig.SchedulerEnabled ? "on" : "off")}, payload reducer={(EffectiveConfig.PayloadReducerEnabled ? "on" : "off")}, compression={(EffectiveConfig.CompressionEnabled ? "on" : "off")}, RPC AoI={(EffectiveConfig.RpcAoiEnabled ? "on" : "off")}, ClientStutterGuard={(EffectiveConfig.ClientStutterGuardEnabled ? "on" : "off")}.");
+            Log.LogInfo($"{PluginName} {ModVersion} loaded. Stable core: adaptive scheduler, queue patch, micro-update reducer, peer quality, adaptive client ownership, optional client stutter guard. ServerSync config lock={(ModConfig.LockServerConfig.Value ? "on" : "off")}. Slider-gated features: scheduler={(EffectiveConfig.SchedulerEnabled ? "on" : "off")}, payload reducer={(EffectiveConfig.PayloadReducerEnabled ? "on" : "off")}, compression={(EffectiveConfig.CompressionEnabled ? "on" : "off")}, RPC AoI={(EffectiveConfig.RpcAoiEnabled ? "on" : "off")}, ClientStutterGuard={(EffectiveConfig.ClientStutterGuardEnabled ? "on" : "off")}.");
             LogDebugConfigSnapshot();
         }
 
@@ -75,7 +75,7 @@ namespace SkadiNet
 
         private void Update()
         {
-            FrameHitchDiagnostics.Update();
+            OwnershipManager.TickLightweight(ZdoReflection.ZDOManInstance);
         }
 
         private void OnDestroy()

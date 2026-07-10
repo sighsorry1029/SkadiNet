@@ -33,7 +33,6 @@
       <ThunderstorePackageName>$(AssemblyName)_v$(ThunderstorePackageVersion)</ThunderstorePackageName>
       <ThunderstoreOutputDir>$(MSBuildProjectDirectory)\Thunderstore</ThunderstoreOutputDir>
       <ThunderstoreStageDir>$(BaseIntermediateOutputPath)Thunderstore\$(ThunderstorePackageName)\</ThunderstoreStageDir>
-      <ThunderstorePluginDir>$(ThunderstoreStageDir)$(AssemblyName)\</ThunderstorePluginDir>
       <ThunderstorePackageFile>$(ThunderstoreOutputDir)\$(ThunderstorePackageName).zip</ThunderstorePackageFile>
     </PropertyGroup>
 
@@ -50,7 +49,7 @@
 
     <RemoveDir Directories="$(ThunderstoreStageDir)" Condition="Exists('$(ThunderstoreStageDir)')" />
     <MakeDir Directories="$(ThunderstoreOutputDir)" />
-    <MakeDir Directories="$(ThunderstorePluginDir)" />
+    <MakeDir Directories="$(ThunderstoreStageDir)" />
 
     <ItemGroup>
       <ThunderstoreRootFiles Include="$(ThunderstoreOutputDir)\manifest.json" />
@@ -60,7 +59,7 @@
     </ItemGroup>
 
     <Copy SourceFiles="@(ThunderstoreRootFiles)" DestinationFolder="$(ThunderstoreStageDir)" />
-    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(ThunderstorePluginDir)" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(ThunderstoreStageDir)" />
     <ZipDirectory SourceDirectory="$(ThunderstoreStageDir)" DestinationFile="$(ThunderstorePackageFile)" Overwrite="true" />
     <RemoveDir Directories="$(ThunderstoreStageDir)" />
 

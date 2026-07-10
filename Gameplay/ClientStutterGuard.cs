@@ -10,11 +10,6 @@ using UnityEngine.Rendering;
 
 namespace SkadiNet
 {
-    internal enum ClientCleanupKind
-    {
-        GarbageCollect
-    }
-
     internal enum ClientCriticalWindow
     {
         InitialSync,
@@ -45,14 +40,6 @@ namespace SkadiNet
         private static bool _pendingGc;
         private static double _firstPendingSince;
         private static bool _runningCleanup;
-        private static bool DelayGcCollect => true;
-        private static bool DelayDuringInitialSync => true;
-        private static bool DelayDuringTeleport => true;
-        private static bool DelayDuringFullSnapshotBurst => true;
-        private static bool DelayDuringCombat => true;
-        private static bool DelayDuringShipTravel => true;
-        private static bool RunCleanupWhenIdle => true;
-        private static bool UseMemoryPressureGate => true;
 
         internal static void Initialize(Plugin plugin)
         {
@@ -104,7 +91,6 @@ namespace SkadiNet
         internal static void MarkCriticalWindow(ClientCriticalWindow window, float seconds)
         {
             if (!IsActive || seconds <= 0f) return;
-            if (!IsWindowEnabled(window)) return;
 
             double until = Time.realtimeSinceStartupAsDouble + seconds;
             if (!CriticalUntil.TryGetValue(window, out double old) || old < until)
@@ -138,33 +124,35 @@ namespace SkadiNet
 
         internal static bool TryHandleGcCollect()
         {
-            if (!IsActive || !DelayGcCollect || _runningCleanup) return true;
-            if (!RunCleanupWhenIdle) return true;
+            if (!IsActive || _runningCleanup) return true;
 
-            if (ShouldDelayCleanup(ClientCleanupKind.GarbageCollect, out string reason))
+            if (ShouldDelayCleanup(out string reason))
             {
-                RequestPending(ClientCleanupKind.GarbageCollect, reason);
+                RequestPending(reason);
                 return false;
             }
+
+            _pendingGc = false;
+            _firstPendingSince = 0;
             return true;
         }
 
-        private static void RequestPending(ClientCleanupKind kind, string reason)
+        private static void RequestPending(string reason)
         {
-            if (kind == ClientCleanupKind.GarbageCollect) _pendingGc = true;
+            _pendingGc = true;
             if (_firstPendingSince <= 0) _firstPendingSince = Time.realtimeSinceStartupAsDouble;
 
             EnsureCleanupScheduler();
 
             if (ModConfig.DebugLogging.Value)
-                Plugin.Log.LogDebug($"ClientStutterGuard: deferred {kind} ({reason}).");
+                Plugin.Log.LogDebug($"ClientStutterGuard: deferred GarbageCollect ({reason}).");
         }
 
         private static void EnsureCleanupScheduler()
         {
             if (_cleanupCoroutine != null) return;
             if (_plugin == null) return;
-            if (!IsActive || !RunCleanupWhenIdle) return;
+            if (!IsActive) return;
             _cleanupCoroutine = _plugin.StartCoroutine(CleanupScheduler());
         }
 
@@ -174,55 +162,51 @@ namespace SkadiNet
             {
                 float wait = Math.Max(0.25f, EffectiveConfig.ClientStutterIdleCleanupPollSeconds);
                 yield return new WaitForSeconds(wait);
-                if (!IsActive || !RunCleanupWhenIdle) continue;
-                TryRunPendingCleanup(false);
+                if (!IsActive) continue;
+                TryRunPendingCleanup();
             }
         }
 
-        private static bool TryRunPendingCleanup(bool forced)
+        private static bool TryRunPendingCleanup()
         {
             if (!_pendingGc) return false;
-            if (!IsActive && !forced) return false;
+            if (!IsActive) return false;
             if (_runningCleanup) return false;
 
             double now = Time.realtimeSinceStartupAsDouble;
             bool maxDelayExceeded = _firstPendingSince > 0 && now - _firstPendingSince >= Math.Max(1f, EffectiveConfig.ClientStutterMaxDelaySeconds);
 
-            if (!forced && !maxDelayExceeded && TryGetCriticalReason(out string criticalReason))
+            if (!maxDelayExceeded && TryGetCriticalReason(out string criticalReason))
             {
                 if (ModConfig.DebugLogging.Value)
                     Plugin.Log.LogDebug($"ClientStutterGuard: pending cleanup waits for {criticalReason}.");
                 return false;
             }
 
-            if (!forced && !maxDelayExceeded && UseMemoryPressureGate && IsMemoryPlentiful(out MemoryPressureSnapshot snapshot))
+            if (!maxDelayExceeded && IsMemoryPlentiful(out MemoryPressureSnapshot snapshot))
             {
                 if (ModConfig.DebugLogging.Value)
                     Plugin.Log.LogDebug($"ClientStutterGuard: pending cleanup waits; memory plentiful ({snapshot}).");
                 return false;
             }
 
-            bool runGc = _pendingGc && DelayGcCollect;
             _pendingGc = false;
             _firstPendingSince = 0;
 
             _runningCleanup = true;
             try
             {
-                if (runGc)
-                {
-                    if (ModConfig.DebugLogging.Value) Plugin.Log.LogDebug("ClientStutterGuard: running coalesced GC.Collect.");
-                    GC.Collect();
-                }
+                if (ModConfig.DebugLogging.Value) Plugin.Log.LogDebug("ClientStutterGuard: running coalesced GC.Collect.");
+                GC.Collect();
             }
             finally
             {
                 _runningCleanup = false;
             }
-            return runGc;
+            return true;
         }
 
-        private static bool ShouldDelayCleanup(ClientCleanupKind kind, out string reason)
+        private static bool ShouldDelayCleanup(out string reason)
         {
             reason = "safe window";
             if (!IsActive) return false;
@@ -236,7 +220,7 @@ namespace SkadiNet
 
             if (TryGetCriticalReason(out string criticalReason))
             {
-                if (UseMemoryPressureGate && IsMemoryPressure(out MemoryPressureSnapshot pressure))
+                if (IsMemoryPressure(out MemoryPressureSnapshot pressure))
                 {
                     reason = $"memory pressure overrides critical window ({pressure})";
                     return false;
@@ -245,7 +229,7 @@ namespace SkadiNet
                 return true;
             }
 
-            if (UseMemoryPressureGate && IsMemoryPlentiful(out MemoryPressureSnapshot plentiful))
+            if (IsMemoryPlentiful(out MemoryPressureSnapshot plentiful))
             {
                 reason = $"memory plentiful ({plentiful})";
                 return true;
@@ -262,7 +246,7 @@ namespace SkadiNet
             ClientCriticalWindow best = ClientCriticalWindow.InitialSync;
             foreach (KeyValuePair<ClientCriticalWindow, double> kv in CriticalUntil)
             {
-                if (kv.Value > now && kv.Value > bestUntil && IsWindowEnabled(kv.Key))
+                if (kv.Value > now && kv.Value > bestUntil)
                 {
                     best = kv.Key;
                     bestUntil = kv.Value;
@@ -271,19 +255,6 @@ namespace SkadiNet
             if (bestUntil <= now) return false;
             reason = $"{best} for {(bestUntil - now):F1}s";
             return true;
-        }
-
-        private static bool IsWindowEnabled(ClientCriticalWindow window)
-        {
-            switch (window)
-            {
-                case ClientCriticalWindow.InitialSync: return DelayDuringInitialSync;
-                case ClientCriticalWindow.Teleport: return DelayDuringTeleport;
-                case ClientCriticalWindow.FullSnapshotBurst: return DelayDuringFullSnapshotBurst;
-                case ClientCriticalWindow.Combat: return DelayDuringCombat;
-                case ClientCriticalWindow.ShipTravel: return DelayDuringShipTravel;
-                default: return true;
-            }
         }
 
         private static bool IsMemoryPlentiful(out MemoryPressureSnapshot snapshot)
@@ -306,15 +277,6 @@ namespace SkadiNet
         {
             if (TryGetWindowsMemory(out MemoryPressureSnapshot windows)) return windows;
             if (TryGetProcMemInfo(out MemoryPressureSnapshot linux)) return linux;
-            try
-            {
-                if (SystemInfo.systemMemorySize > 0)
-                {
-                    ulong total = (ulong)SystemInfo.systemMemorySize;
-                    return new MemoryPressureSnapshot { Known = true, TotalMB = total, AvailableMB = total, LoadPercent = 0 };
-                }
-            }
-            catch { }
             return new MemoryPressureSnapshot { Known = false };
         }
 

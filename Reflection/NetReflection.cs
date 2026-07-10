@@ -168,21 +168,6 @@ namespace SkadiNet
             foreach (object peer in peers) yield return peer;
         }
 
-        internal static Vector3 GetReferencePosition(Vector3 fallback)
-        {
-            try
-            {
-                object znet = ZNetInstance;
-                if (znet != null && ReflectionCache.ZNetGetReferencePositionMethod != null)
-                {
-                    object raw = ReflectionCache.ZNetGetReferencePositionMethod.Invoke(znet, null);
-                    if (raw is Vector3 p) return p;
-                }
-            }
-            catch { }
-            return fallback;
-        }
-
         private static object TryGet(Func<object, object> getter, object instance)
         {
             try { return getter != null && instance != null ? getter(instance) : null; }

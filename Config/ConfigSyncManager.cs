@@ -9,8 +9,7 @@ namespace SkadiNet
     internal enum ConfigSyncScope
     {
         ServerSynced,
-        ClientLocal,
-        MigrationOnly
+        ClientLocal
     }
 
     internal static class ConfigSyncManager
@@ -25,8 +24,8 @@ namespace SkadiNet
             Sync = new ConfigSync(Plugin.PluginGuid)
             {
                 DisplayName = Plugin.PluginName,
-                CurrentVersion = Plugin.PluginVersion,
-                MinimumRequiredVersion = Plugin.PluginVersion,
+                CurrentVersion = Plugin.ModVersion,
+                MinimumRequiredVersion = Plugin.ModVersion,
                 ModRequired = true
             };
 
@@ -41,11 +40,6 @@ namespace SkadiNet
             lockingEntry.SynchronizedConfig = true;
         }
 
-        internal static ConfigEntry<T> Bind<T>(ConfigFile config, string group, string name, T value, string description, ConfigSyncScope scope)
-        {
-            return Bind(config, group, name, value, new ConfigDescription(description), scope);
-        }
-
         internal static ConfigEntry<T> Bind<T>(ConfigFile config, string group, string name, T value, ConfigDescription description, ConfigSyncScope scope)
         {
             string syncSuffix = SuffixFor(scope);
@@ -56,8 +50,7 @@ namespace SkadiNet
             );
 
             ConfigEntry<T> entry = config.Bind(group, name, value, extendedDescription);
-            if (scope != ConfigSyncScope.MigrationOnly)
-                Register(entry, scope == ConfigSyncScope.ServerSynced);
+            Register(entry, scope == ConfigSyncScope.ServerSynced);
             return entry;
         }
 
@@ -69,8 +62,6 @@ namespace SkadiNet
                     return " [Synced with Server]";
                 case ConfigSyncScope.ClientLocal:
                     return " [Client Local; Not Synced with Server]";
-                case ConfigSyncScope.MigrationOnly:
-                    return " [Migration Only; Not Synced with Server]";
                 default:
                     throw new ArgumentOutOfRangeException(nameof(scope), scope, null);
             }

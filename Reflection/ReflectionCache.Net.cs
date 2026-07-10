@@ -1,3 +1,4 @@
+using System;
 using System.Reflection;
 using HarmonyLib;
 
@@ -5,6 +6,28 @@ namespace SkadiNet
 {
     internal static partial class ReflectionCache
     {
+        internal static Type ZNetType;
+        internal static Type ZNetPeerType;
+        internal static Type ZRpcType;
+        internal static Type ZPackageType;
+        internal static Type ZSteamSocketType;
+
+        internal static FieldInfo ZNetInstanceField;
+        internal static FieldInfo ZNetPeersField;
+        internal static FieldInfo PeerRpcField;
+        internal static FieldInfo PeerUidField;
+        internal static FieldInfo PeerRefPosField;
+
+        internal static MethodInfo ZNetIsServerMethod;
+        internal static MethodInfo ZNetIsDedicatedMethod;
+        internal static MethodInfo ZNetGetPeersMethod;
+        internal static MethodInfo ZRpcGetSocketMethod;
+        internal static MethodInfo ZRpcInvokeMethod;
+        internal static MethodInfo ZRpcRegisterGenericPackageMethod;
+        internal static MethodInfo ZSteamSocketSendMethod;
+        internal static MethodInfo ZSteamSocketRecvMethod;
+        internal static MethodInfo ZSteamSocketGetSendQueueSizeMethod;
+
         private static void InitializeNetReflection()
         {
             ZNetType = AccessTools.TypeByName("ZNet");
@@ -20,18 +43,11 @@ namespace SkadiNet
             PeerUidField = FieldByQualifiedName("ZDOMan+ZDOPeer:m_uid") ?? FieldByQualifiedName("ZDOPeer:m_uid");
             PeerRefPosField = FieldByQualifiedName("ZDOMan+ZDOPeer:m_refPos") ?? FieldByQualifiedName("ZDOPeer:m_refPos");
 
-            ZNetPeerRpcField = SilentField(ZNetPeerType, "m_rpc");
-            ZNetPeerUidField = SilentField(ZNetPeerType, "m_uid");
-            ZNetPeerRefPosField = SilentField(ZNetPeerType, "m_refPos");
-            ZSteamSocketSendQueueField = SilentField(ZSteamSocketType, "m_sendQueue");
-
             ZNetIsServerMethod = AccessTools.Method(ZNetType, "IsServer");
             ZNetIsDedicatedMethod = AccessTools.Method(ZNetType, "IsDedicated");
             ZNetGetPeersMethod = AccessTools.Method(ZNetType, "GetPeers");
-            ZNetGetReferencePositionMethod = AccessTools.Method(ZNetType, "GetReferencePosition");
             ZRpcGetSocketMethod = AccessTools.Method(ZRpcType, "GetSocket");
             ZRpcInvokeMethod = AccessTools.Method(ZRpcType, "Invoke", new[] { typeof(string), typeof(object[]) });
-            ZRpcUnregisterMethod = AccessTools.Method(ZRpcType, "Unregister", new[] { typeof(string) });
             ZRpcRegisterGenericPackageMethod = FindZRpcPackageRegisterMethod();
             ZSteamSocketSendMethod = AccessTools.Method(ZSteamSocketType, "Send", new[] { ZPackageType }) ?? AccessTools.Method(ZSteamSocketType, "Send");
             ZSteamSocketRecvMethod = AccessTools.Method(ZSteamSocketType, "Recv");

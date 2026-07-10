@@ -22,12 +22,8 @@ namespace SkadiNet
         public bool RegisteredRpc;
         public bool HandshakeSent;
         public bool HandshakeReceived;
-        public int RemoteProtocol;
         public PeerFeatureFlags RemoteCapabilities;
-        public bool CompressionActive;
-        public bool RpcAoiActive;
         public int CompressionFailures;
-        public double LastHandshakeTime;
     }
 
     internal static class FeatureNegotiation
@@ -175,7 +171,6 @@ namespace SkadiNet
             PeerFeatureState state = GetBySocket(socket);
             if (state == null) return;
             state.CompressionFailures++;
-            state.CompressionActive = false;
         }
 
         internal static void OnNewConnection(object znetPeer)
@@ -222,11 +217,10 @@ namespace SkadiNet
                 ZPackageTools.WriteInt(pkg, FeatureMagic);
                 ZPackageTools.WriteInt(pkg, ProtocolVersion);
                 ZPackageTools.WriteInt(pkg, (int)LocalCapabilities);
-                ZPackageTools.WriteString(pkg, Plugin.PluginVersion);
+                ZPackageTools.WriteString(pkg, Plugin.ModVersion);
 
                 ReflectionCache.ZRpcInvokeMethod?.Invoke(rpc, new object[] { RpcName, new object[] { pkg } });
                 state.HandshakeSent = true;
-                state.LastHandshakeTime = UnityEngine.Time.realtimeSinceStartupAsDouble;
             }
             catch (Exception ex)
             {
@@ -259,13 +253,11 @@ namespace SkadiNet
                 int flagsRaw = ZPackageTools.ReadInt(pkg);
                 string remoteVersion = ZPackageTools.ReadString(pkg);
 
-                state.RemoteProtocol = protocol;
                 state.RemoteCapabilities = (PeerFeatureFlags)flagsRaw;
                 state.HandshakeReceived = protocol >= 1;
-                RefreshActiveFlags(state);
 
                 if (ModConfig.DebugLogging.Value)
-                    Plugin.Log.LogDebug($"SkadiNet feature handshake: protocol={protocol}, capabilities={state.RemoteCapabilities}, version={remoteVersion}, compression={state.CompressionActive}, rpcAoi={state.RpcAoiActive}");
+                    Plugin.Log.LogDebug($"SkadiNet feature handshake: protocol={protocol}, capabilities={state.RemoteCapabilities}, version={remoteVersion}, compression={EffectiveConfig.CompressionEnabled && Supports(state, PeerFeatureFlags.Compression)}, rpcAoi={EffectiveConfig.RpcAoiEnabled && Supports(state, PeerFeatureFlags.RpcAoi)}");
 
                 // If the remote initiated first, answer once.
                 if (!state.HandshakeSent)
@@ -282,12 +274,6 @@ namespace SkadiNet
             return state != null && (state.RemoteCapabilities & flag) != 0;
         }
 
-        private static void RefreshActiveFlags(PeerFeatureState state)
-        {
-            if (state == null) return;
-            state.CompressionActive = EffectiveConfig.CompressionEnabled && Supports(state, PeerFeatureFlags.Compression);
-            state.RpcAoiActive = EffectiveConfig.RpcAoiEnabled && Supports(state, PeerFeatureFlags.RpcAoi);
-        }
     }
 
     [HarmonyPatch]

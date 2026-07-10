@@ -17,7 +17,6 @@ namespace SkadiNet
         public float PingJitterMs;
         public float ConnectionQualityMs;
         public double LastUpdateTime;
-        public int OwnedDynamicEstimate = 0;
         public bool HasAnySample;
     }
 
@@ -122,20 +121,6 @@ namespace SkadiNet
             return GetOrCreateByRpc(rpc, uid);
         }
 
-        internal static PeerQualityState UpdateFromPeer(object zdoPeer)
-        {
-            if (zdoPeer == null) return null;
-            object rpc = NetReflection.GetPeerRpc(zdoPeer);
-            NetReflection.TryGetPeerUid(zdoPeer, out long uid);
-            return UpdateFromRpcCore(rpc, uid);
-        }
-
-        internal static float GetQualityForUid(long uid, float fallback = 999f)
-        {
-            PeerQualityState state = GetByUid(uid);
-            return state != null && state.HasAnySample ? state.ConnectionQualityMs : fallback;
-        }
-
         internal static void UpdateFromRpc(object rpc)
         {
             UpdateFromRpcCore(rpc, 0);
@@ -219,8 +204,6 @@ namespace SkadiNet
                 object[] args = { 0f, 0f, 0, 0f, 0f };
                 method.Invoke(socket, args);
 
-                float localQuality = args[0] is float lq ? lq : 0f;
-                float remoteQuality = args[1] is float rq ? rq : 0f;
                 int ping = args[2] is int i ? i : Convert.ToInt32(args[2]);
 
                 if (ping > 0)
@@ -229,11 +212,6 @@ namespace SkadiNet
                     return true;
                 }
 
-                if (localQuality > 0f || remoteQuality > 0f)
-                {
-                    pingMs = 1f;
-                    return true;
-                }
             }
             catch { }
 

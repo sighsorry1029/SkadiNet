@@ -1,4 +1,6 @@
-﻿| `Version` | `Update Notes`                  |
-|-----------|---------------------------------|
-| 1.0.1     | - Minor cleanup and refactoring |
-| 1.0.0     | - Initial Release               |
+| `Version` | `Update Notes`                 |
+|-----------|--------------------------------|
+| 1.0.3     | - Simplified ownership and reflection paths, hardened compression and ZDO patch safety, removed hitch diagnostics, and placed the DLL at the package root |
+| 1.0.2     | - Fixed SendZDOs queue-limit patching on current Valheim builds and simplified the README |
+| 1.0.1     | - Refactoring and optimization |
+| 1.0.0     | - Initial Release              |

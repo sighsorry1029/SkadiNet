@@ -97,31 +97,5 @@ namespace SkadiNet
             catch { return null; }
         }
 
-        internal static Func<object, Quaternion> QuaternionFieldGetter(FieldInfo field)
-        {
-            try
-            {
-                if (field == null || field.FieldType != typeof(Quaternion)) return null;
-                ParameterExpression instance = Expression.Parameter(typeof(object), "instance");
-                Expression target = field.IsStatic ? null : Expression.Convert(instance, field.DeclaringType);
-                Expression body = Expression.Field(target, field);
-                return Expression.Lambda<Func<object, Quaternion>>(body, instance).Compile();
-            }
-            catch { return null; }
-        }
-
-        internal static Func<object, Quaternion> QuaternionInstanceMethod(MethodInfo method)
-        {
-            try
-            {
-                if (method == null || method.ContainsGenericParameters || method.ReturnType != typeof(Quaternion) || method.GetParameters().Length != 0)
-                    return null;
-
-                ParameterExpression instance = Expression.Parameter(typeof(object), "instance");
-                Expression target = method.IsStatic ? null : Expression.Convert(instance, method.DeclaringType);
-                return Expression.Lambda<Func<object, Quaternion>>(Expression.Call(target, method), instance).Compile();
-            }
-            catch { return null; }
-        }
     }
 }

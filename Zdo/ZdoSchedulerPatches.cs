@@ -16,7 +16,6 @@ namespace SkadiNet
         {
             public double FirstSkipTime;
             public double LastBackfillTime;
-            public int SkipCount;
         }
 
         private static readonly Dictionary<long, LaggingPeerSkipState> LaggingPeerSkips = new Dictionary<long, LaggingPeerSkipState>();
@@ -36,17 +35,6 @@ namespace SkadiNet
         private static int _lastPressuredPeers;
         private static int _lastMaxQueue;
         private static float _lastInterval;
-        private static double _lastPassTime;
-        private static double _lastPassSeconds;
-        private static double _lastMaxPeerSeconds;
-        private static int _lastBatch;
-        private static int _lastAttempted;
-        private static int _lastSent;
-        private static int _lastSkipped;
-        private static int _lastBackfilled;
-        private static long _lastMaxPeerUid;
-        private static int _lastMaxPeerQueueBefore;
-        private static int _lastMaxPeerQueueAfter;
 
         private static MethodBase TargetMethod()
         {
@@ -57,17 +45,6 @@ namespace SkadiNet
         {
             if (uid == 0) return;
             LaggingPeerSkips.Remove(uid);
-        }
-
-        internal static string DescribeRecentState()
-        {
-            double age = _lastPassTime > 0 ? Math.Max(0.0, UnityEngine.Time.realtimeSinceStartupAsDouble - _lastPassTime) : -1.0;
-            string ageText = age >= 0 ? $"{age:F2}s" : "n/a";
-            return
-                $"schedulerRecent age={ageText} passMs={_lastPassSeconds * 1000.0:F2} maxPeerMs={_lastMaxPeerSeconds * 1000.0:F2} " +
-                $"peers={_lastPeerCount} pressured={_lastPressuredPeers} maxQueue={FormatBytes(_lastMaxQueue)} interval={_lastInterval:F3}s " +
-                $"batch={_lastBatch} attempted={_lastAttempted} sent={_lastSent} skipped={_lastSkipped} backfills={_lastBackfilled} " +
-                $"maxPeer={_lastMaxPeerUid} queue={FormatBytes(_lastMaxPeerQueueBefore)}->{FormatBytes(_lastMaxPeerQueueAfter)}";
         }
 
         private static bool Prefix(object __instance, float __0)
@@ -94,7 +71,6 @@ namespace SkadiNet
 
                 ReflectionCache.ZDOManSendTimerField?.SetValue(__instance, 0f);
                 SendToPeerBatch(__instance);
-                OwnershipManager.TickLightweight(__instance);
                 return false;
             }
             catch (Exception ex)
@@ -219,12 +195,10 @@ namespace SkadiNet
                 return true;
             }
 
-            state.SkipCount++;
             if (now - state.FirstSkipTime >= maxSkipSeconds && now - state.LastBackfillTime >= maxSkipSeconds)
             {
                 state.FirstSkipTime = now;
                 state.LastBackfillTime = now;
-                state.SkipCount = 0;
                 if (ModConfig.DebugLogging.Value)
                     Plugin.Log.LogDebug($"ZDO scheduler backfill for lagging peer={uid}, queue={queue}");
                 wasBackfill = true;
@@ -261,18 +235,6 @@ namespace SkadiNet
                 _summaryMaxQueueBefore = maxQueueBefore;
                 _summaryMaxQueueAfter = maxQueueAfter;
             }
-
-            _lastPassTime = UnityEngine.Time.realtimeSinceStartupAsDouble;
-            _lastPassSeconds = elapsed;
-            _lastMaxPeerSeconds = maxPeerSeconds;
-            _lastBatch = batch;
-            _lastAttempted = attempted;
-            _lastSent = sent;
-            _lastSkipped = skipped;
-            _lastBackfilled = backfilled;
-            _lastMaxPeerUid = maxPeerUid;
-            _lastMaxPeerQueueBefore = maxQueueBefore;
-            _lastMaxPeerQueueAfter = maxQueueAfter;
 
             double slowThreshold = 0.008;
             if (elapsed >= slowThreshold)
@@ -320,12 +282,6 @@ namespace SkadiNet
             return Math.Max(1, Math.Min(peerCount, Math.Min(maxBatch, scaled)));
         }
 
-        private static string FormatBytes(int bytes)
-        {
-            if (bytes >= 1024 * 1024) return $"{bytes / (1024f * 1024f):F1}MB";
-            if (bytes >= 1024) return $"{bytes / 1024f:F1}KB";
-            return $"{bytes}B";
-        }
     }
 
     [HarmonyPatch]
@@ -348,12 +304,14 @@ namespace SkadiNet
             int limitMatches = CountIntConstant(codes, 10240);
             int minPackageMatches = CountIntConstant(codes, 2048);
 
-            if (limitMatches != 1 || minPackageMatches != 1)
+            if (limitMatches != 2 || minPackageMatches != 1)
             {
-                Plugin.Log?.LogWarning($"Skipped SendZDOs queue-limit transpiler: expected one 10240 and one 2048 constant, found {limitMatches} and {minPackageMatches}.");
+                Plugin.Log?.LogWarning($"Skipped SendZDOs queue-limit transpiler: expected two 10240 and one 2048 constant, found {limitMatches} and {minPackageMatches}.");
                 return codes;
             }
 
+            int limitReplacements = 0;
+            int minPackageReplacements = 0;
             for (int index = 0; index < codes.Count; index++)
             {
                 CodeInstruction code = codes[index];
@@ -362,15 +320,20 @@ namespace SkadiNet
                     if (i == 10240)
                     {
                         codes[index] = Replacement(code, nameof(ZdoQueueLimit));
+                        limitReplacements++;
                         continue;
                     }
                     if (i == 2048)
                     {
                         codes[index] = Replacement(code, nameof(ZdoQueueMinPackage));
+                        minPackageReplacements++;
                         continue;
                     }
                 }
             }
+
+            if (limitReplacements > 1)
+                Plugin.Log?.LogDebug($"Patched SendZDOs queue-limit transpiler: replaced {limitReplacements} queue-limit constants and {minPackageReplacements} min-package constant.");
 
             return codes;
         }

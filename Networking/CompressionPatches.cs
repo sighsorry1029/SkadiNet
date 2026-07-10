@@ -138,6 +138,7 @@ namespace SkadiNet
             catch (Exception ex)
             {
                 FeatureNegotiation.RecordCompressionFailure(__instance);
+                __result = null;
                 if (ModConfig.DebugLogging.Value) Plugin.Log.LogWarning($"ZSteamSocket.Recv decompression failed: {ex.Message}");
             }
         }

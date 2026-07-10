@@ -103,30 +103,19 @@ namespace SkadiNet
             foreach (PayloadCullKey key in expired)
                 LastAllowedByZdoKey.Remove(key);
 
-            while (LastAllowedByZdoKey.Count > MaxEntries && RemoveOldest())
-            {
-            }
+            TrimToLimit();
         }
 
-        private static bool RemoveOldest()
+        private static void TrimToLimit()
         {
-            PayloadCullKey oldestKey = default;
-            double oldest = double.MaxValue;
-            bool found = false;
+            int removeCount = LastAllowedByZdoKey.Count - MaxEntries;
+            if (removeCount <= 0) return;
 
-            foreach (KeyValuePair<PayloadCullKey, double> pair in LastAllowedByZdoKey)
-            {
-                if (pair.Value < oldest)
-                {
-                    oldest = pair.Value;
-                    oldestKey = pair.Key;
-                    found = true;
-                }
-            }
+            var ordered = new List<KeyValuePair<PayloadCullKey, double>>(LastAllowedByZdoKey);
+            ordered.Sort((left, right) => left.Value.CompareTo(right.Value));
 
-            if (!found) return false;
-            LastAllowedByZdoKey.Remove(oldestKey);
-            return true;
+            for (int i = 0; i < removeCount; i++)
+                LastAllowedByZdoKey.Remove(ordered[i].Key);
         }
 
         private static PayloadCullKey BuildKey(object zdo, int hash, PayloadCullValueKind kind)

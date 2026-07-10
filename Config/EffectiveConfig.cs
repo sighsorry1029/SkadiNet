@@ -57,21 +57,21 @@ namespace SkadiNet
         internal static float MaxCandidatePingMs => Map(ModConfig.OwnershipIntensity, 320.0f, 220.0f, 140.0f);
         internal static float MaxCandidateJitterMs => Map(ModConfig.OwnershipIntensity, 180.0f, 100.0f, 45.0f);
 
-        internal static int OwnershipScanBudget => MapInt(ModConfig.OwnershipIntensity, 24, 96, 256);
-        internal static int OwnershipScanStride => MapInt(ModConfig.OwnershipIntensity, 10, 4, 1);
-        internal static float OwnershipScanIntervalSeconds => Map(ModConfig.OwnershipIntensity, 3.0f, 1.0f, 0.25f);
+        internal static int OwnershipScanBudget => MapInt(ModConfig.OwnershipIntensity, 24, 96, 192);
+        internal static int OwnershipScanStride => MapInt(ModConfig.OwnershipIntensity, 10, 4, 2);
+        internal static float OwnershipScanIntervalSeconds => Map(ModConfig.OwnershipIntensity, 3.0f, 1.0f, 0.5f);
 
-        internal static float OwnershipRelativeHysteresis => Map(ModConfig.OwnershipIntensity, 0.03f, 0.15f, 0.40f);
-        internal static float OwnershipAbsoluteHysteresisMs => Map(ModConfig.OwnershipIntensity, 5.0f, 20.0f, 90.0f);
-        internal static float OwnerSwitchCooldownSeconds => Map(ModConfig.OwnershipIntensity, 0.75f, 3.0f, 12.0f);
-        internal static float OwnerHintSwitchCooldownSeconds => Map(ModConfig.OwnershipIntensity, 1.0f, 5.0f, 16.0f);
-        internal static float ShipOwnerSwitchCooldownSeconds => Map(ModConfig.OwnershipIntensity, 3.0f, 8.0f, 24.0f);
-        internal static float RecoverUnownedAfterSeconds => Map(ModConfig.OwnershipIntensity, 0.75f, 2.0f, 6.0f);
+        // Churn guards stay stable while intensity controls scan work, reach, and candidate scoring.
+        internal const float OwnershipRelativeHysteresis = 0.15f;
+        internal const float OwnershipAbsoluteHysteresisMs = 20.0f;
+        internal const float OwnerSwitchCooldownSeconds = 3.0f;
+        internal const float OwnerHintSwitchCooldownSeconds = 5.0f;
+        internal const float ShipOwnerSwitchCooldownSeconds = 8.0f;
+        internal const float RecoverUnownedAfterSeconds = 2.0f;
 
-        internal static float OwnershipCandidateRadius => Map(ModConfig.OwnershipIntensity, 80.0f, 160.0f, 360.0f);
-        internal static float OwnerHintCandidateRadius => Map(ModConfig.OwnershipIntensity, 128.0f, 256.0f, 640.0f);
+        internal static float OwnershipCandidateRadius => Map(ModConfig.OwnershipIntensity, 80.0f, 160.0f, 280.0f);
+        internal static float OwnerHintCandidateRadius => Map(ModConfig.OwnershipIntensity, 128.0f, 256.0f, 512.0f);
         internal static float OwnershipDistanceScoreWeight => Map(ModConfig.OwnershipIntensity, 0.40f, 0.20f, 0.06f);
-        internal static float OwnershipLoadPenaltyPerZdo => Map(ModConfig.OwnershipIntensity, 0.50f, 0.35f, 0.15f);
         internal static float ServerFallbackPenaltyMs => Map(ModConfig.OwnershipIntensity, 450.0f, 650.0f, 1000.0f);
 
         internal static float OwnerHintScoreBonusMs => Map(ModConfig.OwnershipIntensity, 20.0f, 90.0f, 240.0f);

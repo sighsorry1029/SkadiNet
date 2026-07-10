@@ -54,24 +54,6 @@ namespace SkadiNet
             }
         }
 
-        internal static bool TryReadKeyValueEntry(object entry, out int key, out object value)
-        {
-            key = 0;
-            value = null;
-            if (entry == null) return false;
-
-            try
-            {
-                KeyValueEntryAccessors accessors = GetKeyValueAccessors(entry.GetType());
-                if (accessors?.Key == null || accessors.Value == null) return false;
-                object rawKey = accessors.Key.GetValue(entry, null);
-                key = Convert.ToInt32(rawKey);
-                value = accessors.Value.GetValue(entry, null);
-                return true;
-            }
-            catch { return false; }
-        }
-
         internal static bool TryReadKeyValueKey(object entry, out int key)
         {
             key = 0;
@@ -96,10 +78,7 @@ namespace SkadiNet
             {
                 if (!KeyValueAccessorsByType.TryGetValue(type, out KeyValueEntryAccessors accessors))
                 {
-                    accessors = new KeyValueEntryAccessors(
-                        type.GetProperty("Key"),
-                        type.GetProperty("Value")
-                    );
+                    accessors = new KeyValueEntryAccessors(type.GetProperty("Key"));
                     KeyValueAccessorsByType[type] = accessors;
                 }
 
@@ -110,12 +89,10 @@ namespace SkadiNet
         private sealed class KeyValueEntryAccessors
         {
             internal readonly PropertyInfo Key;
-            internal readonly PropertyInfo Value;
 
-            internal KeyValueEntryAccessors(PropertyInfo key, PropertyInfo value)
+            internal KeyValueEntryAccessors(PropertyInfo key)
             {
                 Key = key;
-                Value = value;
             }
         }
     }

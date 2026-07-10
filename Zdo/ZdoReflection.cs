@@ -10,29 +10,15 @@ namespace SkadiNet
     {
         private static Func<object, object> _zdoUidGetter;
         private static Func<object, object> _zdoOwnerGetter;
-        private static Func<object, object> _zdoPrefabGetter;
-        private static Func<object, object> _zdoPrefabFieldGetter;
         private static Func<object, object> _zdoPersistentGetter;
-        private static Func<object, object> _zdoDistantGetter;
-        private static Func<object, object> _zdoTypeGetter;
-        private static Func<object, object> _connectionTypeGetter;
         private static Func<object, Vector3> _zdoPositionGetter;
-        private static Func<object, Quaternion> _zdoRotationGetter;
-        private static Func<object, Quaternion> _zdoRotationFieldGetter;
 
         internal static void Initialize()
         {
             _zdoUidGetter = ReflectionDelegateFactory.BoxedFieldGetter(ReflectionCache.ZDOUidField);
             _zdoOwnerGetter = ReflectionDelegateFactory.BoxedInstanceMethod(ReflectionCache.ZDOGetOwnerMethod);
-            _zdoPrefabGetter = ReflectionDelegateFactory.BoxedInstanceMethod(ReflectionCache.ZDOGetPrefabMethod);
-            _zdoPrefabFieldGetter = ReflectionDelegateFactory.BoxedFieldGetter(ReflectionCache.ZDOPrefabField);
             _zdoPersistentGetter = ReflectionDelegateFactory.BoxedInstanceMethod(ReflectionCache.ZDOPersistentGetter);
-            _zdoDistantGetter = ReflectionDelegateFactory.BoxedInstanceMethod(ReflectionCache.ZDODistantGetter);
-            _zdoTypeGetter = ReflectionDelegateFactory.BoxedInstanceMethod(ReflectionCache.ZDOTypeGetter);
-            _connectionTypeGetter = null;
             _zdoPositionGetter = ReflectionDelegateFactory.Vector3InstanceMethod(ReflectionCache.ZDOGetPositionMethod);
-            _zdoRotationGetter = ReflectionDelegateFactory.QuaternionInstanceMethod(ReflectionCache.ZDOGetRotationMethod);
-            _zdoRotationFieldGetter = ReflectionDelegateFactory.QuaternionFieldGetter(ReflectionCache.ZDORotationField);
         }
 
         internal static Type ZDOManType => ReflectionCache.ZDOManType;
@@ -193,23 +179,6 @@ namespace SkadiNet
             return false;
         }
 
-        internal static bool TryGetDistant(object zdo, out bool distant)
-        {
-            distant = false;
-            if (zdo == null) return false;
-            try
-            {
-                object raw = TryGet(_zdoDistantGetter, zdo) ?? ReflectionCache.ZDODistantGetter?.Invoke(zdo, null);
-                if (raw is bool b)
-                {
-                    distant = b;
-                    return true;
-                }
-            }
-            catch { }
-            return false;
-        }
-
         internal static bool TryGetServerSessionId(out long uid)
         {
             uid = 0;
@@ -230,65 +199,6 @@ namespace SkadiNet
             }
             catch { }
             return false;
-        }
-
-        internal static int GetPrefabHash(object zdo)
-        {
-            try
-            {
-                if (zdo == null) return 0;
-                object raw = TryGet(_zdoPrefabGetter, zdo) ?? TryGet(_zdoPrefabFieldGetter, zdo);
-                if (raw is int i) return i;
-                if (raw != null) return Convert.ToInt32(raw);
-            }
-            catch { }
-            return 0;
-        }
-
-        internal static Quaternion GetRotation(object zdo, Quaternion fallback)
-        {
-            try
-            {
-                if (zdo == null) return fallback;
-                if (TryGetQuaternion(_zdoRotationGetter, zdo, out Quaternion methodRot)) return methodRot;
-                if (TryGetQuaternion(_zdoRotationFieldGetter, zdo, out Quaternion fieldRot)) return fieldRot;
-                object raw = ReflectionCache.ZDOGetRotationMethod?.Invoke(zdo, null) ?? ReflectionCache.ZDORotationField?.GetValue(zdo);
-                if (raw is Quaternion q) return q;
-            }
-            catch { }
-            return fallback;
-        }
-
-        internal static int GetTypeValue(object zdo)
-        {
-            try
-            {
-                if (zdo == null) return 0;
-                object raw = TryGet(_zdoTypeGetter, zdo) ?? ReflectionCache.ZDOTypeGetter?.Invoke(zdo, null);
-                return raw != null ? Convert.ToInt32(raw) : 0;
-            }
-            catch { }
-            return 0;
-        }
-
-        internal static bool TryGetConnectionType(object connection, out int type)
-        {
-            type = 0;
-            if (connection == null) return false;
-            try
-            {
-                object raw = TryGet(_connectionTypeGetter, connection);
-                if (raw == null)
-                {
-                    FieldInfo typeField = ReflectionCache.CachedField(connection.GetType(), "m_type");
-                    _connectionTypeGetter = ReflectionDelegateFactory.BoxedFieldGetter(typeField);
-                    raw = TryGet(_connectionTypeGetter, connection) ?? typeField?.GetValue(connection);
-                }
-                if (raw == null) return false;
-                type = Convert.ToInt32(raw);
-                return true;
-            }
-            catch { return false; }
         }
 
         internal static Vector3 GetPosition(object zdo, Vector3 fallback)
@@ -321,16 +231,5 @@ namespace SkadiNet
             catch { return false; }
         }
 
-        private static bool TryGetQuaternion(Func<object, Quaternion> getter, object instance, out Quaternion value)
-        {
-            value = Quaternion.identity;
-            try
-            {
-                if (getter == null || instance == null) return false;
-                value = getter(instance);
-                return true;
-            }
-            catch { return false; }
-        }
     }
 }

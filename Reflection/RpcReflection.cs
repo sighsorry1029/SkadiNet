@@ -5,7 +5,6 @@ namespace SkadiNet
 {
     internal static class RpcReflection
     {
-        private static Func<object, object> _senderPeerIdGetter;
         private static Func<object, object> _targetPeerIdGetter;
         private static Action<object, object> _targetPeerIdSetter;
         private static Func<object, object> _targetZdoGetter;
@@ -15,7 +14,6 @@ namespace SkadiNet
 
         internal static void Initialize()
         {
-            _senderPeerIdGetter = ReflectionDelegateFactory.BoxedFieldGetter(ReflectionCache.RoutedRpcDataSenderPeerIdField);
             _targetPeerIdGetter = ReflectionDelegateFactory.BoxedFieldGetter(ReflectionCache.RoutedRpcDataTargetPeerIdField);
             _targetPeerIdSetter = ReflectionDelegateFactory.BoxedFieldSetter(ReflectionCache.RoutedRpcDataTargetPeerIdField);
             _targetZdoGetter = ReflectionDelegateFactory.BoxedFieldGetter(ReflectionCache.RoutedRpcDataTargetZdoField);
@@ -85,16 +83,6 @@ namespace SkadiNet
             if (raw != null) return raw;
             try { return ReflectionCache.RoutedRpcDataTargetZdoField?.GetValue(routedData); }
             catch { return null; }
-        }
-
-        internal static long GetSenderPeerId(object routedData)
-        {
-            object raw = TryGet(_senderPeerIdGetter, routedData);
-            if (raw == null)
-            {
-                try { raw = ReflectionCache.RoutedRpcDataSenderPeerIdField?.GetValue(routedData); } catch { }
-            }
-            return raw != null ? Convert.ToInt64(raw) : 0L;
         }
 
         internal static bool RouteRpc(object routedRpc, object routedData)

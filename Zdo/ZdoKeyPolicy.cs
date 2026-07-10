@@ -7,20 +7,32 @@ namespace SkadiNet
 {
     internal static class ZdoKeyPolicy
     {
+        private static readonly HashSet<int> KnownHashes = new HashSet<int>();
         private static readonly HashSet<int> CriticalHashes = new HashSet<int>();
         private static readonly HashSet<int> VelocityLikeHashes = new HashSet<int>();
         private static readonly HashSet<int> PlayerLikeHashes = new HashSet<int>();
         private static readonly HashSet<int> ShipLikeHashes = new HashSet<int>();
+        private static bool _ready;
+        private static bool _loggedClassificationFailure;
+
+        internal static bool Ready => _ready;
 
         internal static void Initialize()
         {
+            KnownHashes.Clear();
             CriticalHashes.Clear();
             VelocityLikeHashes.Clear();
             PlayerLikeHashes.Clear();
             ShipLikeHashes.Clear();
+            _ready = false;
+            _loggedClassificationFailure = false;
 
             Type vars = ZdoReflection.ZDOVarsType;
-            if (vars == null) return;
+            if (vars == null)
+            {
+                Plugin.Log?.LogWarning("ZDO key policy unavailable; payload reduction and adaptive ownership will fail closed.");
+                return;
+            }
 
             foreach (FieldInfo field in vars.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
             {
@@ -28,6 +40,7 @@ namespace SkadiNet
                 int hash;
                 try { hash = (int)field.GetValue(null); }
                 catch { continue; }
+                KnownHashes.Add(hash);
 
                 string n = field.Name.ToLowerInvariant();
 
@@ -55,58 +68,101 @@ namespace SkadiNet
                 if (shipLike) ShipLikeHashes.Add(hash);
             }
 
+            _ready = KnownHashes.Count > 0 && HasRequiredExtraDataReaders();
+            if (!_ready)
+            {
+                Plugin.Log?.LogWarning("ZDO key policy is incomplete; payload reduction and adaptive ownership will fail closed.");
+                return;
+            }
+
             if (ModConfig.DebugLogging.Value)
-                Plugin.Log.LogInfo($"ZDO key policy initialized: critical={CriticalHashes.Count}, velocityLike={VelocityLikeHashes.Count}, playerLike={PlayerLikeHashes.Count}, shipLike={ShipLikeHashes.Count}");
+                Plugin.Log.LogInfo($"ZDO key policy initialized: known={KnownHashes.Count}, critical={CriticalHashes.Count}, velocityLike={VelocityLikeHashes.Count}, playerLike={PlayerLikeHashes.Count}, shipLike={ShipLikeHashes.Count}");
         }
 
         internal static bool ShouldNeverCull(int hash)
         {
+            if (!_ready || !KnownHashes.Contains(hash)) return true;
             if (CriticalHashes.Contains(hash)) return true;
             if (VelocityLikeHashes.Contains(hash)) return true;
             return false;
         }
 
-        internal static bool LooksPlayerLike(object zdo)
+        internal static void ClassifyOwnership(object zdo, out bool playerLike, out bool shipLike)
         {
-            return HasAnyHash(zdo, PlayerLikeHashes);
-        }
+            playerLike = false;
+            shipLike = false;
+            if (!_ready || zdo == null)
+            {
+                playerLike = true;
+                return;
+            }
 
-        internal static bool LooksShipLike(object zdo)
-        {
-            return HasAnyHash(zdo, ShipLikeHashes);
-        }
-
-        private static bool HasAnyHash(object zdo, HashSet<int> hashes)
-        {
-            if (zdo == null || hashes == null || hashes.Count == 0) return false;
             object id = ZdoReflection.GetIdObject(zdo);
-            if (id == null) return false;
+            if (id == null)
+            {
+                playerLike = true;
+                return;
+            }
 
-            return HasAnyHashInGroup(ReflectionCache.ZDOExtraDataGetFloatsMethod, id, hashes) ||
-                   HasAnyHashInGroup(ReflectionCache.ZDOExtraDataGetVec3sMethod, id, hashes) ||
-                   HasAnyHashInGroup(ReflectionCache.ZDOExtraDataGetQuaternionsMethod, id, hashes) ||
-                   HasAnyHashInGroup(ReflectionCache.ZDOExtraDataGetIntsMethod, id, hashes) ||
-                   HasAnyHashInGroup(ReflectionCache.ZDOExtraDataGetLongsMethod, id, hashes) ||
-                   HasAnyHashInGroup(ReflectionCache.ZDOExtraDataGetStringsMethod, id, hashes) ||
-                   HasAnyHashInGroup(ReflectionCache.ZDOExtraDataGetByteArraysMethod, id, hashes);
+            if (ClassifyGroup(ReflectionCache.ZDOExtraDataGetFloatsMethod, id, ref playerLike, ref shipLike)) return;
+            if (ClassifyGroup(ReflectionCache.ZDOExtraDataGetVec3sMethod, id, ref playerLike, ref shipLike)) return;
+            if (ClassifyGroup(ReflectionCache.ZDOExtraDataGetQuaternionsMethod, id, ref playerLike, ref shipLike)) return;
+            if (ClassifyGroup(ReflectionCache.ZDOExtraDataGetIntsMethod, id, ref playerLike, ref shipLike)) return;
+            if (ClassifyGroup(ReflectionCache.ZDOExtraDataGetLongsMethod, id, ref playerLike, ref shipLike)) return;
+            if (ClassifyGroup(ReflectionCache.ZDOExtraDataGetStringsMethod, id, ref playerLike, ref shipLike)) return;
+            ClassifyGroup(ReflectionCache.ZDOExtraDataGetByteArraysMethod, id, ref playerLike, ref shipLike);
         }
 
-        private static bool HasAnyHashInGroup(MethodInfo method, object id, HashSet<int> hashes)
+        private static bool ClassifyGroup(MethodInfo method, object id, ref bool playerLike, ref bool shipLike)
         {
-            if (method == null || id == null) return false;
+            if (method == null || id == null)
+                return FailClassification(ref playerLike, "missing extra-data reader or ZDO id");
+
             try
             {
                 object list = method.Invoke(null, new[] { id });
-                if (!(list is IEnumerable enumerable)) return false;
+                if (list == null) return false;
+                if (!(list is IEnumerable enumerable))
+                    return FailClassification(ref playerLike, $"unexpected extra-data type {list.GetType().FullName}");
+
                 foreach (object entry in enumerable)
                 {
-                    if (entry == null) continue;
-                    if (!ReflectionCache.TryReadKeyValueKey(entry, out int key)) continue;
-                    if (hashes.Contains(key)) return true;
+                    if (entry == null)
+                        return FailClassification(ref playerLike, "null extra-data entry");
+                    if (!ReflectionCache.TryReadKeyValueKey(entry, out int key))
+                        return FailClassification(ref playerLike, $"unsupported extra-data entry {entry.GetType().FullName}");
+                    if (PlayerLikeHashes.Contains(key)) playerLike = true;
+                    if (ShipLikeHashes.Contains(key)) shipLike = true;
+                    if (playerLike && shipLike) return true;
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                return FailClassification(ref playerLike, ex.Message);
+            }
             return false;
+        }
+
+        private static bool HasRequiredExtraDataReaders()
+        {
+            return ReflectionCache.ZDOExtraDataGetFloatsMethod != null &&
+                   ReflectionCache.ZDOExtraDataGetVec3sMethod != null &&
+                   ReflectionCache.ZDOExtraDataGetQuaternionsMethod != null &&
+                   ReflectionCache.ZDOExtraDataGetIntsMethod != null &&
+                   ReflectionCache.ZDOExtraDataGetLongsMethod != null &&
+                   ReflectionCache.ZDOExtraDataGetStringsMethod != null &&
+                   ReflectionCache.ZDOExtraDataGetByteArraysMethod != null;
+        }
+
+        private static bool FailClassification(ref bool playerLike, string reason)
+        {
+            playerLike = true;
+            if (!_loggedClassificationFailure)
+            {
+                _loggedClassificationFailure = true;
+                Plugin.Log?.LogWarning($"ZDO ownership classification failed closed: {reason}");
+            }
+            return true;
         }
     }
 }

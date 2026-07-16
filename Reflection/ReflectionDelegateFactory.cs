@@ -34,6 +34,19 @@ namespace SkadiNet
             catch { return null; }
         }
 
+        internal static Func<object, float> SingleFieldGetter(FieldInfo field)
+        {
+            try
+            {
+                if (field == null || field.FieldType != typeof(float)) return null;
+                ParameterExpression instance = Expression.Parameter(typeof(object), "instance");
+                Expression target = field.IsStatic ? null : Expression.Convert(instance, field.DeclaringType);
+                Expression body = Expression.Field(target, field);
+                return Expression.Lambda<Func<object, float>>(body, instance).Compile();
+            }
+            catch { return null; }
+        }
+
         internal static Func<object, object> BoxedInstanceMethod(MethodInfo method)
         {
             try

@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq.Expressions;
 using System.Reflection;
 using HarmonyLib;
 
@@ -24,9 +25,9 @@ namespace SkadiNet
     {
         private static readonly Dictionary<object, PeerQualityState> ByRpc = new Dictionary<object, PeerQualityState>();
         private static readonly Dictionary<long, PeerQualityState> ByUid = new Dictionary<long, PeerQualityState>();
-        private static readonly Dictionary<Type, MethodInfo> SocketQualityMethods = new Dictionary<Type, MethodInfo>();
+        private static readonly Dictionary<Type, Func<object, int>> SocketPingReaders = new Dictionary<Type, Func<object, int>>();
         private static readonly object Lock = new object();
-        private static FieldInfo _zrpcPingField;
+        private static Func<object, float> _zrpcPingGetter;
 
         internal static void Initialize()
         {
@@ -34,11 +35,12 @@ namespace SkadiNet
             {
                 ByRpc.Clear();
                 ByUid.Clear();
-                SocketQualityMethods.Clear();
+                SocketPingReaders.Clear();
             }
 
             if (ReflectionCache.ZRpcType != null)
-                _zrpcPingField = ReflectionCache.SilentField(ReflectionCache.ZRpcType, "m_ping");
+                _zrpcPingGetter = ReflectionDelegateFactory.SingleFieldGetter(
+                    ReflectionCache.SilentField(ReflectionCache.ZRpcType, "m_ping"));
         }
 
         internal static PeerQualityState GetOrCreateByRpc(object rpc, long uid = 0)
@@ -176,16 +178,10 @@ namespace SkadiNet
 
             try
             {
-                object raw = _zrpcPingField?.GetValue(rpc);
-                if (raw is float f)
-                {
-                    // Valheim stores many time values in seconds. Treat small values as seconds.
-                    return f < 10f ? f * 1000f : f;
-                }
-                if (raw is double d)
-                {
-                    return d < 10.0 ? (float)(d * 1000.0) : (float)d;
-                }
+                if (_zrpcPingGetter == null) return -1f;
+                float ping = _zrpcPingGetter(rpc);
+                // Valheim stores many time values in seconds. Treat small values as seconds.
+                return ping < 10f ? ping * 1000f : ping;
             }
             catch { }
             return -1f;
@@ -198,13 +194,10 @@ namespace SkadiNet
 
             try
             {
-                MethodInfo method = GetSocketQualityMethod(socket.GetType());
-                if (method == null) return false;
+                Func<object, int> readPing = GetSocketPingReader(socket.GetType());
+                if (readPing == null) return false;
 
-                object[] args = { 0f, 0f, 0, 0f, 0f };
-                method.Invoke(socket, args);
-
-                int ping = args[2] is int i ? i : Convert.ToInt32(args[2]);
+                int ping = readPing(socket);
 
                 if (ping > 0)
                 {
@@ -218,27 +211,69 @@ namespace SkadiNet
             return false;
         }
 
-        private static MethodInfo GetSocketQualityMethod(Type socketType)
+        private static Func<object, int> GetSocketPingReader(Type socketType)
         {
             if (socketType == null) return null;
 
             lock (Lock)
             {
-                if (SocketQualityMethods.TryGetValue(socketType, out MethodInfo cached))
+                if (SocketPingReaders.TryGetValue(socketType, out Func<object, int> cached))
                     return cached;
 
-                MethodInfo found = null;
+                Func<object, int> found = null;
                 foreach (MethodInfo method in socketType.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
                 {
                     if (method.Name != "GetConnectionQuality") continue;
-                    if (method.GetParameters().Length != 5) continue;
-                    found = method;
-                    break;
+                    found = CreateSocketPingReader(method);
+                    if (found != null) break;
                 }
 
-                SocketQualityMethods[socketType] = found;
+                SocketPingReaders[socketType] = found;
                 return found;
             }
+        }
+
+        private static Func<object, int> CreateSocketPingReader(MethodInfo method)
+        {
+            try
+            {
+                if (method == null || method.IsStatic || method.ContainsGenericParameters || method.ReturnType != typeof(void))
+                    return null;
+
+                ParameterInfo[] parameters = method.GetParameters();
+                Type singleByRef = typeof(float).MakeByRefType();
+                Type int32ByRef = typeof(int).MakeByRefType();
+                if (parameters.Length != 5 ||
+                    parameters[0].ParameterType != singleByRef ||
+                    parameters[1].ParameterType != singleByRef ||
+                    parameters[2].ParameterType != int32ByRef ||
+                    parameters[3].ParameterType != singleByRef ||
+                    parameters[4].ParameterType != singleByRef)
+                    return null;
+
+                ParameterExpression socket = Expression.Parameter(typeof(object), "socket");
+                ParameterExpression localQuality = Expression.Variable(typeof(float), "localQuality");
+                ParameterExpression remoteQuality = Expression.Variable(typeof(float), "remoteQuality");
+                ParameterExpression ping = Expression.Variable(typeof(int), "ping");
+                ParameterExpression outByteSec = Expression.Variable(typeof(float), "outByteSec");
+                ParameterExpression inByteSec = Expression.Variable(typeof(float), "inByteSec");
+
+                MethodCallExpression call = Expression.Call(
+                    Expression.Convert(socket, method.DeclaringType),
+                    method,
+                    localQuality,
+                    remoteQuality,
+                    ping,
+                    outByteSec,
+                    inByteSec);
+
+                BlockExpression body = Expression.Block(
+                    new[] { localQuality, remoteQuality, ping, outByteSec, inByteSec },
+                    call,
+                    ping);
+                return Expression.Lambda<Func<object, int>>(body, socket).Compile();
+            }
+            catch { return null; }
         }
 
         private static void RecalculateWindowStats(PeerQualityState state, float previousLast)

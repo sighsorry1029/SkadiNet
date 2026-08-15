@@ -1,6 +1,6 @@
 | `Version` | `Update Notes`                 |
 |-----------|--------------------------------|
-| 1.0.7     | - Added optional surface/dungeon ZDO filtering with safe transition overlap, prefab exceptions, and same-layer ownership assignment; removed the DebugLogging option and its diagnostic hot-path instrumentation |
+| 1.0.7     | - Added optional surface/dungeon ZDO filtering with safe transition overlap, automatic standard/modded dungeon handling, a manual entrance-floor prefab fallback for undetected building-piece dungeons, and same-layer ownership assignment; enabled shared Steam drain pacing for both normal Valheim/local hosts and dedicated servers; removed the public LockServerConfig toggle while keeping server settings admin-controlled and moved SchedulerThroughput below the dungeon settings; removed the DebugLogging option and its diagnostic hot-path instrumentation |
 | 1.0.6     | - Added peer-specific backpressure and shared Steam drain pacing, restored automatic Steam bandwidth estimation, and removed compatibility with older SkadiNet builds |
 | 1.0.5     | - Removed unsafe RPC AoI and impossible backfill paths, corrected peer and ownership identity, hardened negotiated compression and cleanup, and simplified reflection/config state |
 | 1.0.4     | - Replaced per-ping by-ref reflection calls with cached allocation-free delegates to prevent Mono handle buildup |

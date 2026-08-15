@@ -11,7 +11,8 @@ namespace SkadiNet
 {
     internal static class TransportBackpressure
     {
-        internal static readonly Guid SupportedSteamworksMvid = new Guid("50e564e4-c335-4be6-b5db-4a3aaf29991a");
+        private static readonly Guid VerifiedClientSteamworksMvid = new Guid("9e97ea83-469d-4fb7-93f1-eafe2363e8d6");
+        private static readonly Guid VerifiedDedicatedSteamworksMvid = new Guid("50e564e4-c335-4be6-b5db-4a3aaf29991a");
 
         private const int VanillaZdoLimitBytes = 10 * 1024;
         private const int ResultOk = 1;
@@ -22,6 +23,10 @@ namespace SkadiNet
         private static bool _nativeReady;
         private static bool _useGameServerApi;
         private static bool _statusFailureLogged;
+        private static bool _sharedDrainReadyLogged;
+        private static TransportKind _verifiedTransport;
+
+        internal static bool SharedDrainEnabled { get; private set; }
 
         internal static void Initialize()
         {
@@ -29,42 +34,78 @@ namespace SkadiNet
             _nativeReady = false;
             _useGameServerApi = false;
             _statusFailureLogged = false;
+            _sharedDrainReadyLogged = false;
+            _verifiedTransport = TransportKind.None;
+            SharedDrainEnabled = false;
         }
 
         internal static void Shutdown()
         {
             _states = new ConditionalWeakTable<object, SocketState>();
             _nativeReady = false;
+            _sharedDrainReadyLogged = false;
+            _verifiedTransport = TransportKind.None;
+            SharedDrainEnabled = false;
         }
 
         internal static bool IsSupportedTarget(MethodBase target, bool logFailure)
         {
-            bool supported = target != null &&
-                             target.Module.ModuleVersionId == ReflectionCache.VerifiedValheimMvid &&
-                             typeof(EResult).Module.ModuleVersionId == SupportedSteamworksMvid;
+            Guid valheim = target?.Module.ModuleVersionId ?? Guid.Empty;
+            Guid steamworks = typeof(EResult).Module.ModuleVersionId;
+            TransportKind transport = TransportKind.None;
+            if (valheim == ReflectionCache.VerifiedClientValheimMvid &&
+                steamworks == VerifiedClientSteamworksMvid)
+                transport = TransportKind.Client;
+            else if (valheim == ReflectionCache.VerifiedDedicatedValheimMvid &&
+                     steamworks == VerifiedDedicatedSteamworksMvid)
+                transport = TransportKind.Dedicated;
+
+            bool supported = transport != TransportKind.None;
+            _verifiedTransport = transport;
             if (!supported && logFailure)
             {
-                string valheim = target?.Module.ModuleVersionId.ToString() ?? "missing";
-                string steamworks = typeof(EResult).Module.ModuleVersionId.ToString();
+                string valheimText = target == null ? "missing" : valheim.ToString();
                 Plugin.Log?.LogWarning(
-                    $"Shared Steam drain patch disabled for unverified binaries: Valheim MVID={valheim}, Steamworks MVID={steamworks}.");
+                    $"Shared Steam drain patch disabled for unverified binaries: Valheim MVID={valheimText}, Steamworks MVID={steamworks}.");
             }
             return supported;
+        }
+
+        internal static void BeginSharedDrainPatch()
+        {
+            _nativeReady = false;
+            SharedDrainEnabled = false;
         }
 
         internal static bool ConfigureNativeAccess(MethodInfo nativeSend)
         {
             Type declaring = nativeSend?.DeclaringType;
-            if (declaring == typeof(SteamGameServerNetworkingSockets))
-                _useGameServerApi = true;
-            else if (declaring == typeof(SteamNetworkingSockets))
-                _useGameServerApi = false;
-            else
-                return false;
+            bool useGameServerApi;
+            if (_verifiedTransport == TransportKind.Client && declaring == typeof(SteamNetworkingSockets))
+                useGameServerApi = false;
+            else if (_verifiedTransport == TransportKind.Dedicated && declaring == typeof(SteamGameServerNetworkingSockets))
+                useGameServerApi = true;
+            else return false;
 
             FieldInfo connection = ReflectionCache.ZSteamSocketConnectionField;
             _nativeReady = connection != null && connection.FieldType == typeof(HSteamNetConnection);
+            if (_nativeReady)
+                _useGameServerApi = useGameServerApi;
             return _nativeReady;
+        }
+
+        internal static void MarkSharedDrainEnabled()
+        {
+            if (!_nativeReady || _verifiedTransport == TransportKind.None) return;
+
+            SharedDrainEnabled = true;
+            if (_sharedDrainReadyLogged) return;
+
+            _sharedDrainReadyLogged = true;
+            string transport = _verifiedTransport == TransportKind.Client
+                ? "client/local-host"
+                : "dedicated-server";
+            Plugin.Log?.LogInfo($"Shared Steam drain patch ready for the verified Valheim {transport} transport.");
         }
 
         internal static bool ShouldPauseZdo(object zdoPeer, double now, out int queueBytes)
@@ -374,6 +415,13 @@ namespace SkadiNet
             return Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
         }
 
+        private enum TransportKind
+        {
+            None,
+            Client,
+            Dedicated
+        }
+
         private struct NativeStatus
         {
             internal int PendingReliable;
@@ -426,6 +474,7 @@ namespace SkadiNet
 
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, ILGenerator generator)
         {
+            TransportBackpressure.BeginSharedDrainPatch();
             var original = new List<CodeInstruction>(instructions);
             var codes = new List<CodeInstruction>(original);
 
@@ -455,7 +504,7 @@ namespace SkadiNet
             InsertResultRecorder(codes, freeIndex + 1, headLocal, resultLocal, nativeSend.ReturnType);
             InsertAttemptGate(codes, headStoreIndex + 1, headLocal, generator);
 
-            Plugin.Log?.LogInfo("Shared Steam drain backpressure enabled for the verified Valheim server transport.");
+            TransportBackpressure.MarkSharedDrainEnabled();
             return codes;
         }
 

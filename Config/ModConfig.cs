@@ -8,10 +8,10 @@ namespace SkadiNet
 
         internal static ConfigEntry<bool> Enabled;
 
-        internal static ConfigEntry<int> SchedulerThroughput;
-
         internal static ConfigEntry<bool> DungeonLayerFiltering;
         internal static ConfigEntry<string> DungeonLayerAlwaysSendPrefabs;
+
+        internal static ConfigEntry<int> SchedulerThroughput;
 
         internal static ConfigEntry<int> PayloadReducerStrength;
 
@@ -25,10 +25,10 @@ namespace SkadiNet
         {
             Enabled = ConfigSyncManager.Bind(config, GeneralSection, "Enabled", true, Description("Master switch.", 100), ConfigSyncScope.ServerSynced);
 
-            SchedulerThroughput = ConfigSyncManager.Bind(config, GeneralSection, "SchedulerThroughput", 35, FeatureSliderDescription("0 disables the adaptive ZDO scheduler. 1 is conservative; 35 is recommended; 50 is balanced; 100 checks and serves more peers per tick. Fixed backpressure limits still protect slow connections at every value.", 70), ConfigSyncScope.ServerSynced);
-
             DungeonLayerFiltering = ConfigSyncManager.Bind(config, GeneralSection, "DungeonLayerFiltering", false, Description("Limit routine ZDO sending and loading to the player's current world layer while preserving essential and explicit priority updates. Enable this only on servers that benefit from separating surface and dungeon objects.", 65), ConfigSyncScope.ServerSynced);
-            DungeonLayerAlwaysSendPrefabs = ConfigSyncManager.Bind(config, GeneralSection, "DungeonLayerAlwaysSendPrefabs", string.Empty, Description("Comma-separated prefab names whose ZDO data should be sent ahead of time on both layers. Objects are still shown only on the player's current layer. Leave empty for standard dungeons.", 64), ConfigSyncScope.ServerSynced);
+            DungeonLayerAlwaysSendPrefabs = ConfigSyncManager.Bind(config, GeneralSection, "DungeonLayerAlwaysSendPrefabs", string.Empty, Description("Comma-separated ZDO prefab names for entrance floors or other essential pieces in custom dungeons that SkadiNet cannot detect automatically. Leave empty unless a custom dungeon fails to load its entrance or start area. Data is sent ahead on both layers, but objects are shown only on the current layer.", 64), ConfigSyncScope.ServerSynced);
+
+            SchedulerThroughput = ConfigSyncManager.Bind(config, GeneralSection, "SchedulerThroughput", 35, FeatureSliderDescription("0 disables the adaptive ZDO scheduler. 1 is conservative; 35 is recommended; 50 is balanced; 100 checks and serves more peers per tick. Fixed backpressure limits still protect slow connections at every value.", 63), ConfigSyncScope.ServerSynced);
 
             PayloadReducerStrength = ConfigSyncManager.Bind(config, GeneralSection, "PayloadReducerStrength", 30, FeatureSliderDescription("0 disables the payload reducer. 1 favors sync fidelity; 50 is balanced; 100 applies stronger Vector3/Quaternion micro-update reduction.", 60), ConfigSyncScope.ServerSynced);
 

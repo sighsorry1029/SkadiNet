@@ -13,27 +13,17 @@ namespace SkadiNet
     internal static class ConfigSyncManager
     {
         private static ConfigSync Sync { get; set; }
-        internal static ConfigEntry<bool> LockServerConfig { get; private set; }
 
-        internal static void Initialize(ConfigFile config)
+        internal static void Initialize()
         {
             Sync = new ConfigSync(Plugin.PluginGuid)
             {
                 DisplayName = Plugin.PluginName,
                 CurrentVersion = Plugin.ModVersion,
                 MinimumRequiredVersion = Plugin.ModVersion,
-                ModRequired = true
+                ModRequired = true,
+                IsLocked = true
             };
-
-            LockServerConfig = config.Bind(
-                "General",
-                "LockServerConfig",
-                true,
-                new ConfigDescription("Lock server-synced config for non-admin clients.", null, new ConfigurationManagerAttributes { Order = 90 })
-            );
-
-            SyncedConfigEntry<bool> lockingEntry = Sync.AddLockingConfigEntry(LockServerConfig);
-            lockingEntry.SynchronizedConfig = true;
         }
 
         internal static ConfigEntry<T> Bind<T>(ConfigFile config, string group, string name, T value, ConfigDescription description, ConfigSyncScope scope)

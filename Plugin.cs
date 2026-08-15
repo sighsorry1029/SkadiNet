@@ -18,7 +18,7 @@ namespace SkadiNet
         private void Awake()
         {
             Log = Logger;
-            ConfigSyncManager.Initialize(Config);
+            ConfigSyncManager.Initialize();
             ModConfig.Bind(Config);
             ReflectionCache.Initialize();
             TransportBackpressure.Initialize();
@@ -34,7 +34,8 @@ namespace SkadiNet
             _harmony.PatchAll(typeof(Plugin).Assembly);
             DungeonLayerFilter.LogStartupStatus();
 
-            Log.LogInfo($"{PluginName} {ModVersion} loaded. Master switch={(ModConfig.Enabled.Value ? "on" : "off")}. Stable core: peer-aware ZDO scheduling, paced Steam drain, micro-update reducer, peer quality, adaptive client ownership, optional dungeon layers, optional client stutter guard. ServerSync config lock={(ConfigSyncManager.LockServerConfig.Value ? "on" : "off")}. Slider-gated features: scheduler={(EffectiveConfig.SchedulerEnabled ? "on" : "off")}, payload reducer={(EffectiveConfig.PayloadReducerEnabled ? "on" : "off")}, compression={(EffectiveConfig.CompressionEnabled ? "on" : "off")}, ClientStutterGuard={(EffectiveConfig.ClientStutterGuardEnabled ? "on" : "off")}.");
+            bool sharedDrainActive = ModConfig.Enabled.Value && TransportBackpressure.SharedDrainEnabled;
+            Log.LogInfo($"{PluginName} {ModVersion} loaded. Master switch={(ModConfig.Enabled.Value ? "on" : "off")}. Stable core: peer-aware ZDO scheduling, paced Steam drain={(sharedDrainActive ? "on" : "off")}, micro-update reducer, peer quality, adaptive client ownership, optional dungeon layers, optional client stutter guard. Slider-gated features: scheduler={(EffectiveConfig.SchedulerEnabled ? "on" : "off")}, payload reducer={(EffectiveConfig.PayloadReducerEnabled ? "on" : "off")}, compression={(EffectiveConfig.CompressionEnabled ? "on" : "off")}, ClientStutterGuard={(EffectiveConfig.ClientStutterGuardEnabled ? "on" : "off")}.");
         }
 
         private void Update()

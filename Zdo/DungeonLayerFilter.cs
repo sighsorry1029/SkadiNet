@@ -12,8 +12,6 @@ namespace SkadiNet
     internal static class DungeonLayerFilter
     {
         private const string DungeonSplitterGuid = "dungeon_splitter";
-        private static readonly Guid SupportedClientValheimMvid = new Guid("e4cfc702-61ab-46d1-9f39-cc2deb9bc839");
-
         private static HashSet<int> _alwaysLoad = new HashSet<int>();
         private static HashSet<int> _alwaysSend = new HashSet<int>();
         private static HashSet<int> _customAlwaysSend = new HashSet<int>();
@@ -92,7 +90,8 @@ namespace SkadiNet
         {
             if (target == null) return false;
             Guid mvid = target.Module.ModuleVersionId;
-            return mvid == ReflectionCache.VerifiedValheimMvid || mvid == SupportedClientValheimMvid;
+            return mvid == ReflectionCache.VerifiedClientValheimMvid ||
+                   mvid == ReflectionCache.VerifiedDedicatedValheimMvid;
         }
 
         internal static void MarkServerPatch(bool ready)

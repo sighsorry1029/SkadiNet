@@ -6,28 +6,38 @@ namespace SkadiNet
     internal static class EffectiveConfig
     {
         internal static bool SchedulerEnabled => ModConfig.Enabled.Value && IsPositive(ModConfig.SchedulerThroughput);
+        internal static bool DungeonLayerFilteringEnabled => ModConfig.Enabled.Value && ModConfig.DungeonLayerFiltering.Value;
         internal static bool PayloadReducerEnabled => ModConfig.Enabled.Value && IsPositive(ModConfig.PayloadReducerStrength);
         internal static bool CompressionEnabled => ModConfig.Enabled.Value && IsPositive(ModConfig.CompressionAggression);
-        internal static bool RpcAoiEnabled => ModConfig.Enabled.Value && IsPositive(ModConfig.RpcAoiAggression);
         internal static bool ClientStutterGuardEnabled => ModConfig.Enabled.Value && IsPositive(ModConfig.ClientStutterGuardStrength);
         internal static bool AdaptiveOwnershipEnabled => ModConfig.Enabled.Value && IsPositive(ModConfig.OwnershipIntensity);
         internal static bool PeerQualityEnabled => AdaptiveOwnershipEnabled;
-        internal static bool OwnerHintsEnabled => AdaptiveOwnershipEnabled;
 
         internal static float SendInterval => Map(ModConfig.SchedulerThroughput, 0.10f, 0.05f, 0.02f);
-        internal static float MinSendInterval => Map(ModConfig.SchedulerThroughput, 0.06f, 0.03f, 0.015f);
-        internal static float MaxSendInterval => Map(ModConfig.SchedulerThroughput, 0.20f, 0.10f, 0.045f);
         internal static int BasePeersPerTick => MapInt(ModConfig.SchedulerThroughput, 1, 4, 12);
         internal static int MaxPeersPerTick => MapInt(ModConfig.SchedulerThroughput, 4, 12, 32);
-        internal static int ZdoQueueLimitBytes => MapInt(ModConfig.SchedulerThroughput, 10 * 1024, 64 * 1024, 192 * 1024);
-        internal static int ZdoQueueMinPackageBytes => MapInt(ModConfig.SchedulerThroughput, 2048, 2048, 768);
-        // Fixed baseline policy values. These are not slider-derived tuning knobs.
-        internal const int SteamSendRateBytes = 36_000_000;
-        internal const int CompressionFailureLimitPerPeer = 1;
 
-        internal static int PeerQueueSoftLimitBytes => MapInt(ModConfig.SchedulerThroughput, 1536 * 1024, 512 * 1024, 192 * 1024);
-        internal static int PeerQueueHardLimitBytes => MapInt(ModConfig.SchedulerThroughput, 6 * 1024 * 1024, 2 * 1024 * 1024, 768 * 1024);
-        internal static float LaggingPeerMaxSkipSeconds => Map(ModConfig.SchedulerThroughput, 3.0f, 1.0f, 0.20f);
+        // Transport safety is fixed so the throughput slider cannot bypass backpressure.
+        internal const int InitialZdoTargetBytes = 24 * 1024;
+        internal const int NormalZdoTargetBytes = 64 * 1024;
+        internal const int InitialZdoHighBytes = 32 * 1024;
+        internal const int InitialZdoLowBytes = 16 * 1024;
+        internal const int NormalZdoHighBytes = 128 * 1024;
+        internal const int NormalZdoLowBytes = 64 * 1024;
+        internal const double InitialSyncGraceSeconds = 7.0;
+
+        // Layer semantics are fixed so every peer classifies transitions identically.
+        internal const float DungeonLayerHeight = 1500f;
+        internal const float DungeonLayerTransitionGraceSeconds = 2.5f;
+
+        internal const int NativePendingHighBytes = 384 * 1024;
+        internal const int NativePendingLowBytes = 192 * 1024;
+        internal const int DrainBudgetBytesPerFrame = 64 * 1024;
+        internal const int DrainBudgetMessagesPerFrame = 8;
+        internal const double NativeStatusCacheSeconds = 0.05;
+        internal const double BackpressureSummarySeconds = 5.0;
+
+        internal const int CompressionFailureLimitPerPeer = 1;
 
         internal static float PayloadVec3CullSize => Map(ModConfig.PayloadReducerStrength, 0.005f, 0.04f, 0.10f);
         internal static float PayloadQuaternionDotThreshold => Map(ModConfig.PayloadReducerStrength, 0.9998f, 0.995f, 0.990f);
@@ -35,8 +45,6 @@ namespace SkadiNet
 
         internal static int CompressionThresholdBytes => MapInt(ModConfig.CompressionAggression, 8192, 1024, 256);
         internal static float CompressionMinUsefulRatio => Map(ModConfig.CompressionAggression, 0.70f, 0.90f, 0.97f);
-
-        internal static float RpcAoiVisualRadius => Map(ModConfig.RpcAoiAggression, 640f, 192f, 64f);
 
         internal static float ClientStutterInitialSyncWindowSeconds => Map(ModConfig.ClientStutterGuardStrength, 2.0f, 10.0f, 24.0f);
         internal static float ClientStutterTeleportWindowSeconds => Map(ModConfig.ClientStutterGuardStrength, 1.0f, 5.0f, 14.0f);

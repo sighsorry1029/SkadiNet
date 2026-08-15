@@ -7,12 +7,19 @@ namespace SkadiNet
     [HarmonyPatch]
     internal static class MonsterAISetTargetOwnershipPatch
     {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            return TargetMethod() != null;
+        }
+
         private static MethodBase TargetMethod()
         {
             var monsterAI = AccessTools.TypeByName("MonsterAI");
             var character = AccessTools.TypeByName("Character");
-            return AccessTools.Method(monsterAI, "SetTarget", character != null ? new[] { character } : null)
-                   ?? AccessTools.Method("MonsterAI:SetTarget");
+            return monsterAI == null || character == null
+                ? null
+                : AccessTools.Method(monsterAI, "SetTarget", new[] { character });
         }
 
         private static void Postfix(object __instance, object[] __args)

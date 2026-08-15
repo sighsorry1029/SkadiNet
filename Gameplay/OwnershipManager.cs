@@ -16,7 +16,6 @@ namespace SkadiNet
     internal sealed class OwnerState
     {
         public double LastOwnerChangeTime;
-        public double LastCombatOwnerChangeTime;
         public double LastSeenUnownedTime;
         public double LastTouchedTime;
         public long CombatTargetUid;
@@ -36,9 +35,6 @@ namespace SkadiNet
         private const int MaxOwnerStates = 50000;
         private const double OwnerStateTtlSeconds = 600.0;
         private const double OwnerStatePruneIntervalSeconds = 30.0;
-        private const bool AllowShipOwnership = false;
-        private const bool AllowHealthyOwnerChallenge = false;
-        private const bool AllowServerFallbackForPersistentRecovery = true;
 
         private static readonly Dictionary<ZdoIdKey, OwnerState> ByZdoId = new Dictionary<ZdoIdKey, OwnerState>();
         private static double _nextProfileAScan;
@@ -47,7 +43,6 @@ namespace SkadiNet
         private static int _bucketCursor;
         private static int _scanPhase;
         private static bool _loggedUnsupportedSectorShape;
-        private static int _lastScanPeerCount;
 
         internal static void Initialize()
         {
@@ -58,32 +53,30 @@ namespace SkadiNet
             _bucketCursor = 0;
             _scanPhase = 0;
             _loggedUnsupportedSectorShape = false;
-            _lastScanPeerCount = 0;
         }
 
         internal static bool ProfileAEnabled
         {
             get
             {
-                if (!EffectiveConfig.AdaptiveOwnershipEnabled || !ZdoKeyPolicy.Ready || !NetReflection.IsServer()) return false;
+                if (!EffectiveConfig.AdaptiveOwnershipEnabled || !ZdoKeyPolicy.OwnershipReady || !NetReflection.IsServer()) return false;
                 return true;
             }
         }
 
         internal static bool TryTransferCombatOwnership(object monsterAI, object target)
         {
-            if (!ProfileAEnabled || !EffectiveConfig.OwnerHintsEnabled) return false;
+            if (!ProfileAEnabled) return false;
             if (!GameplayReflection.LooksLikePlayer(target)) return false;
-            if (!GameplayReflection.TryGetPlayerId(target, out long candidateUid) || candidateUid == 0) return false;
+
+            object targetZdo = GameplayReflection.GetZdoFromCharacterLike(target);
+            if (targetZdo == null || !ZdoReflection.TryGetOwner(targetZdo, out long candidateUid) || candidateUid == 0)
+                return false;
 
             object zdo = GameplayReflection.GetZdoFromCharacterLike(monsterAI);
             if (zdo == null) return false;
 
-            OwnerState state = GetOwnerState(zdo);
-            state.CombatTargetUid = candidateUid;
-            state.CombatTargetHintTime = Time.realtimeSinceStartupAsDouble;
-
-            return TryMaybeImproveOwner(zdo, OwnershipCandidateReason.CombatTarget);
+            return TryMaybeImproveOwner(zdo, OwnershipCandidateReason.CombatTarget, candidateUid);
         }
 
         internal static void ClearPeer(long uid)
@@ -100,43 +93,34 @@ namespace SkadiNet
             }
         }
 
-        internal static void TickLightweight(object zdoMan)
+        internal static void TickLightweight()
         {
-            if (!ProfileAEnabled) return;
+            if (!EffectiveConfig.AdaptiveOwnershipEnabled || !ZdoKeyPolicy.OwnershipReady) return;
             double now = Time.realtimeSinceStartupAsDouble;
             if (now < _nextProfileAScan) return;
             _nextProfileAScan = now + Math.Max(0.1f, EffectiveConfig.OwnershipScanIntervalSeconds);
+            if (!NetReflection.IsServer()) return;
 
-            if (!HasAnyZdoPeer(zdoMan, out int peerCount))
-            {
-                _lastScanPeerCount = 0;
-                return;
-            }
+            object zdoMan = ZdoReflection.ZDOManInstance;
+
+            if (!HasAnyZdoPeer(zdoMan)) return;
 
             PruneOwnerStatesIfDue(now);
-            _lastScanPeerCount = peerCount;
             TryProfileAScan(zdoMan);
         }
 
-        private static bool HasAnyZdoPeer(object zdoMan, out int peerCount)
+        private static bool HasAnyZdoPeer(object zdoMan)
         {
-            peerCount = 0;
             try
             {
                 if (zdoMan == null || ReflectionCache.ZDOManPeersField == null) return false;
                 object raw = ReflectionCache.ZDOManPeersField.GetValue(zdoMan);
                 if (raw is ICollection collection)
-                {
-                    peerCount = collection.Count;
-                    return peerCount > 0;
-                }
+                    return collection.Count > 0;
                 if (raw is IEnumerable enumerable)
                 {
                     foreach (object _ in enumerable)
-                    {
-                        peerCount++;
                         return true;
-                    }
                 }
             }
             catch { }
@@ -147,32 +131,18 @@ namespace SkadiNet
         {
             try
             {
-                double started = Time.realtimeSinceStartupAsDouble;
                 object sectors = ReflectionCache.ZDOObjectsBySectorField?.GetValue(zdoMan);
                 if (sectors == null) return;
 
                 int visited = 0;
-                int acted = 0;
                 int budget = Math.Max(1, EffectiveConfig.OwnershipScanBudget);
 
-                ScanSectorBuckets(sectors, budget, ref visited, ref acted);
-
-                double elapsed = Time.realtimeSinceStartupAsDouble - started;
-
-                if (ModConfig.DebugLogging.Value && (acted > 0 || visited > 0))
-                {
-                    bool slow = elapsed >= 0.008;
-                    if (acted > 0 || slow)
-                        Plugin.Log.LogInfo($"Adaptive ownership scan: elapsed={elapsed * 1000.0:F2}ms slow={slow} visited={visited}/{budget}, ownerChanges={acted}, zdoPeers={_lastScanPeerCount}, sectorCursor={_sectorCursor}, stride={EffectiveConfig.OwnershipScanStride}");
-                }
+                ScanSectorBuckets(sectors, budget, ref visited);
             }
-            catch (Exception ex)
-            {
-                if (ModConfig.DebugLogging.Value) Plugin.Log.LogWarning($"Adaptive ownership scan failed: {ex.Message}");
-            }
+            catch { }
         }
 
-        private static void ScanSectorBuckets(object sectors, int budget, ref int visited, ref int acted)
+        private static void ScanSectorBuckets(object sectors, int budget, ref int visited)
         {
             if (!(sectors is IList buckets))
             {
@@ -213,8 +183,7 @@ namespace SkadiNet
 
                     visited++;
 
-                    if (TryMaybeImproveOwner(zdo, OwnershipCandidateReason.Generic))
-                        acted++;
+                    TryMaybeImproveOwner(zdo, OwnershipCandidateReason.Generic);
                 }
 
                 if (_bucketCursor >= objects.Count)
@@ -236,77 +205,111 @@ namespace SkadiNet
             }
         }
 
-        private static bool TryMaybeImproveOwner(object zdo, OwnershipCandidateReason reason)
+        private static bool TryMaybeImproveOwner(object zdo, OwnershipCandidateReason reason, long combatTargetUid = 0)
         {
             if (zdo == null || ReflectionCache.ZDOGetPositionMethod == null) return false;
-            if (!ZdoReflection.TryGetOwner(zdo, out long currentOwner)) currentOwner = 0;
+            if (!ZdoReflection.TryGetOwner(zdo, out long currentOwner)) return false;
+            if (!ZdoReflection.TryGetPersistent(zdo, out bool persistent)) return false;
 
-            bool persistent = ZdoReflection.TryGetPersistent(zdo, out bool p) && p;
-            OwnerState state = GetOwnerState(zdo);
             double now = Time.realtimeSinceStartupAsDouble;
 
             bool currentConnected = currentOwner != 0 && IsUidCurrentlyConnected(currentOwner);
-            bool currentIsServer = currentOwner != 0 && ZdoReflection.TryGetServerSessionId(out long serverUid) && currentOwner == serverUid;
-
-            if (currentOwner == 0)
-            {
-                if (state.LastSeenUnownedTime <= 0) state.LastSeenUnownedTime = now;
-                if (persistent && now - state.LastSeenUnownedTime >= EffectiveConfig.RecoverUnownedAfterSeconds)
-                    reason = OwnershipCandidateReason.LongUnownedPersistent;
-            }
-            else
-            {
-                state.LastSeenUnownedTime = 0;
-            }
+            bool serverSessionKnown = ZdoReflection.TryGetServerSessionId(out long serverUid);
+            bool currentIsServer = currentOwner != 0 && serverSessionKnown && currentOwner == serverUid;
+            if (currentOwner != 0 && !currentConnected && !serverSessionKnown)
+                return false;
 
             if (!currentConnected && currentOwner != 0 && !currentIsServer)
                 reason = OwnershipCandidateReason.DisconnectedOwner;
 
-            if (persistent && reason != OwnershipCandidateReason.LongUnownedPersistent && reason != OwnershipCandidateReason.DisconnectedOwner)
+            if (persistent && currentOwner != 0 && reason != OwnershipCandidateReason.DisconnectedOwner)
                 return false;
 
-            // Generic scanning is intentionally conservative: do not churn a healthy owner.
-            if (reason == OwnershipCandidateReason.Generic && currentConnected && !AllowHealthyOwnerChallenge)
+            // Generic scanning is intentionally conservative: do not churn a healthy client owner.
+            if (reason == OwnershipCandidateReason.Generic && currentConnected)
                 return false;
 
             ZdoKeyPolicy.ClassifyOwnership(zdo, out bool playerLike, out bool shipLike);
-            // Profile A does not steal player ZDOs. Ship ownership stays conservative by default.
+            // Profile A does not steal player ZDOs. Ship ownership only recovers a disconnected owner.
             if (playerLike) return false;
-            if (shipLike && !AllowShipOwnership && reason != OwnershipCandidateReason.DisconnectedOwner) return false;
+            if (shipLike && reason != OwnershipCandidateReason.DisconnectedOwner) return false;
 
-            Vector3 pos = ZdoReflection.GetPosition(zdo, Vector3.zero);
+            if (!ZdoReflection.TryGetIdKey(zdo, out ZdoIdKey id)) return false;
+            OwnerState state = FindOwnerState(id, now);
+            bool waitingForPersistentRecovery = false;
 
-            OwnerCandidate best = FindBestCandidate(zdo, pos, state, reason);
+            if (currentOwner == 0)
+            {
+                if (persistent && state == null)
+                    state = CreateOwnerState(id, now);
+
+                if (state != null && state.LastSeenUnownedTime <= 0)
+                    state.LastSeenUnownedTime = now;
+
+                if (persistent)
+                {
+                    if (now - state.LastSeenUnownedTime >= EffectiveConfig.RecoverUnownedAfterSeconds)
+                        reason = OwnershipCandidateReason.LongUnownedPersistent;
+                    else
+                        waitingForPersistentRecovery = true;
+                }
+            }
+            else if (state != null)
+            {
+                state.LastSeenUnownedTime = 0;
+            }
+
+            if (combatTargetUid != 0 && state != null)
+            {
+                state.CombatTargetUid = combatTargetUid;
+                state.CombatTargetHintTime = now;
+            }
+
+            if (waitingForPersistentRecovery) return false;
+
+            if (!ZdoReflection.TryGetPosition(zdo, out Vector3 pos)) return false;
+
+            long hintedUid = combatTargetUid != 0
+                ? combatTargetUid
+                : IsCombatHintFresh(state) ? state.CombatTargetUid : 0;
+            OwnerCandidate best = FindBestCandidate(pos, reason, hintedUid);
             if (best == null)
             {
-                if (reason == OwnershipCandidateReason.LongUnownedPersistent && AllowServerFallbackForPersistentRecovery)
+                if (reason == OwnershipCandidateReason.LongUnownedPersistent)
                     return RecoverToServerOwner(zdo, state, currentOwner, reason);
                 return false;
             }
 
             if (best.Uid == currentOwner) return false;
 
-            float currentScore = ComputeCurrentOwnerScore(currentOwner, pos, state, reason, currentConnected, currentIsServer);
+            if (!TryComputeCurrentOwnerScore(currentOwner, pos, hintedUid, currentConnected, currentIsServer, out float currentScore))
+                return false;
             if (!IsCandidateBetter(best.Score, currentScore, reason)) return false;
 
             float cooldown = reason == OwnershipCandidateReason.CombatTarget ? EffectiveConfig.OwnerHintSwitchCooldownSeconds : EffectiveConfig.OwnerSwitchCooldownSeconds;
             if (shipLike) cooldown = Math.Max(cooldown, EffectiveConfig.ShipOwnerSwitchCooldownSeconds);
-            if (now - state.LastOwnerChangeTime < cooldown) return false;
-            if (reason == OwnershipCandidateReason.CombatTarget && now - state.LastCombatOwnerChangeTime < EffectiveConfig.OwnerHintSwitchCooldownSeconds) return false;
+            if (now - (state?.LastOwnerChangeTime ?? 0) < cooldown) return false;
+
+            if (state == null)
+            {
+                state = CreateOwnerState(id, now);
+                if (currentOwner == 0) state.LastSeenUnownedTime = now;
+                if (combatTargetUid != 0)
+                {
+                    state.CombatTargetUid = combatTargetUid;
+                    state.CombatTargetHintTime = now;
+                }
+            }
 
             if (!ZdoReflection.TrySetOwner(zdo, best.Uid)) return false;
 
             state.LastOwnerChangeTime = now;
-            if (reason == OwnershipCandidateReason.CombatTarget) state.LastCombatOwnerChangeTime = now;
             ZdoReflection.ForceSend(zdo);
-
-            if (ModConfig.DebugLogging.Value)
-                Plugin.Log.LogDebug($"ProfileA owner {reason}: {currentOwner}->{best.Uid}, best={best.Score:F1}, current={currentScore:F1}, q={best.Quality:F1}, dist={best.Distance:F1}");
 
             return true;
         }
 
-        private static OwnerCandidate FindBestCandidate(object zdo, Vector3 zdoPosition, OwnerState state, OwnershipCandidateReason reason)
+        private static OwnerCandidate FindBestCandidate(Vector3 zdoPosition, OwnershipCandidateReason reason, long hintedUid)
         {
             OwnerCandidate best = null;
             float radius = reason == OwnershipCandidateReason.CombatTarget
@@ -317,14 +320,15 @@ namespace SkadiNet
             {
                 if (!NetReflection.TryGetPeerUid(peer, out long uid) || uid == 0) continue;
 
-                Vector3 refPos = NetReflection.GetPeerRefPos(peer);
+                if (!DungeonLayerFilter.TryGetPeerPosition(peer, out Vector3 refPos)) continue;
+                if (!DungeonLayerFilter.IsOwnershipCandidateAllowed(zdoPosition, refPos)) continue;
                 float distance = Vector3.Distance(zdoPosition, refPos);
                 if (distance > radius) continue;
 
-                PeerQualityState quality = PeerQualityMeter.GetByUid(uid) ?? PeerQualityMeter.GetByPeer(peer);
-                if (!CandidateConnectionAllowed(quality)) continue;
+                PeerQualityState quality = PeerQualityMeter.GetByPeer(peer);
+                if (!CandidateConnectionAllowed(quality, reason)) continue;
 
-                float score = ComputeCandidateScore(uid, distance, quality, state);
+                float score = ComputeCandidateScore(uid, distance, quality, hintedUid);
                 if (best == null || score < best.Score)
                 {
                     best = new OwnerCandidate
@@ -339,28 +343,45 @@ namespace SkadiNet
             return best;
         }
 
-        private static float ComputeCandidateScore(long uid, float distance, PeerQualityState quality, OwnerState state)
+        private static float ComputeCandidateScore(long uid, float distance, PeerQualityState quality, long hintedUid)
         {
             float q = quality?.ConnectionQualityMs ?? 999f;
             float score = q;
             score += distance * Math.Max(0f, EffectiveConfig.OwnershipDistanceScoreWeight);
 
-            if (uid == state.CombatTargetUid && IsCombatHintFresh(state))
+            if (hintedUid != 0 && uid == hintedUid)
                 score -= Math.Max(0f, EffectiveConfig.OwnerHintScoreBonusMs);
 
             return score;
         }
 
-        private static float ComputeCurrentOwnerScore(long currentOwner, Vector3 zdoPosition, OwnerState state, OwnershipCandidateReason reason, bool currentConnected, bool currentIsServer)
+        private static bool TryComputeCurrentOwnerScore(
+            long currentOwner,
+            Vector3 zdoPosition,
+            long hintedUid,
+            bool currentConnected,
+            bool currentIsServer,
+            out float score)
         {
-            if (currentOwner == 0) return 999f;
-            if (!currentConnected && !currentIsServer) return 999f;
-            if (currentIsServer) return EffectiveConfig.ServerFallbackPenaltyMs;
+            score = 999f;
+            if (currentOwner == 0 || (!currentConnected && !currentIsServer)) return true;
+            if (currentIsServer)
+            {
+                score = EffectiveConfig.ServerFallbackPenaltyMs;
+                return true;
+            }
 
-            PeerQualityState q = PeerQualityMeter.GetByUid(currentOwner);
             object peer = FindZdoPeerByUid(currentOwner);
-            float distance = peer != null ? Vector3.Distance(zdoPosition, NetReflection.GetPeerRefPos(peer)) : 0f;
-            return ComputeCandidateScore(currentOwner, distance, q, state);
+            if (peer == null || !DungeonLayerFilter.TryGetPeerPosition(peer, out Vector3 refPos)) return false;
+            if (!DungeonLayerFilter.IsOwnershipCandidateAllowed(zdoPosition, refPos))
+            {
+                score = 999f;
+                return true;
+            }
+            PeerQualityState q = PeerQualityMeter.GetByPeer(peer);
+            float distance = Vector3.Distance(zdoPosition, refPos);
+            score = ComputeCandidateScore(currentOwner, distance, q, hintedUid);
+            return true;
         }
 
         private static bool RecoverToServerOwner(object zdo, OwnerState state, long currentOwner, OwnershipCandidateReason reason)
@@ -371,16 +392,15 @@ namespace SkadiNet
             double now = Time.realtimeSinceStartupAsDouble;
             state.LastOwnerChangeTime = now;
             ZdoReflection.ForceSend(zdo);
-
-            if (ModConfig.DebugLogging.Value)
-                Plugin.Log.LogDebug($"ProfileA recovery to server owner {reason}: {currentOwner}->{serverUid}");
             return true;
         }
 
-        private static bool CandidateConnectionAllowed(PeerQualityState candidate)
+        private static bool CandidateConnectionAllowed(PeerQualityState candidate, OwnershipCandidateReason reason)
         {
             if (!EffectiveConfig.PeerQualityEnabled) return true;
-            if (candidate == null || !candidate.HasAnySample) return false;
+            if (candidate == null || !candidate.HasAnySample)
+                return reason == OwnershipCandidateReason.DisconnectedOwner ||
+                       reason == OwnershipCandidateReason.LongUnownedPersistent;
             if (candidate.PingEmaMs > EffectiveConfig.MaxCandidatePingMs) return false;
             if (candidate.PingJitterMs > EffectiveConfig.MaxCandidateJitterMs) return false;
             return true;
@@ -398,16 +418,37 @@ namespace SkadiNet
             return currentScore - candidateScore >= required;
         }
 
-        private static OwnerState GetOwnerState(object zdo)
+        private static OwnerState FindOwnerState(ZdoIdKey id, double now)
         {
-            if (!ZdoReflection.TryGetIdKey(zdo, out ZdoIdKey id))
-                id = ZdoIdKey.FromRuntimeObject(zdo);
-            if (!ByZdoId.TryGetValue(id, out OwnerState state))
+            if (!ByZdoId.TryGetValue(id, out OwnerState state) || state == null)
+                return null;
+
+            state.LastTouchedTime = now;
+            return state;
+        }
+
+        private static OwnerState CreateOwnerState(ZdoIdKey id, double now)
+        {
+            if (ByZdoId.Count >= MaxOwnerStates)
             {
-                state = new OwnerState();
-                ByZdoId[id] = state;
+                bool foundOldest = false;
+                ZdoIdKey oldestId = default;
+                double oldestTouchedTime = double.MaxValue;
+                foreach (KeyValuePair<ZdoIdKey, OwnerState> pair in ByZdoId)
+                {
+                    double touchedTime = pair.Value?.LastTouchedTime ?? double.MinValue;
+                    if (foundOldest && touchedTime >= oldestTouchedTime) continue;
+                    foundOldest = true;
+                    oldestId = pair.Key;
+                    oldestTouchedTime = touchedTime;
+                }
+
+                if (foundOldest)
+                    ByZdoId.Remove(oldestId);
             }
-            state.LastTouchedTime = Time.realtimeSinceStartupAsDouble;
+
+            var state = new OwnerState { LastTouchedTime = now };
+            ByZdoId[id] = state;
             return state;
         }
 
@@ -426,21 +467,6 @@ namespace SkadiNet
 
             foreach (ZdoIdKey id in expired)
                 ByZdoId.Remove(id);
-
-            TrimOwnerStatesToLimit();
-        }
-
-        private static void TrimOwnerStatesToLimit()
-        {
-            int removeCount = ByZdoId.Count - MaxOwnerStates;
-            if (removeCount <= 0) return;
-
-            var ordered = new List<KeyValuePair<ZdoIdKey, OwnerState>>(ByZdoId);
-            ordered.Sort((left, right) =>
-                (left.Value?.LastTouchedTime ?? 0).CompareTo(right.Value?.LastTouchedTime ?? 0));
-
-            for (int i = 0; i < removeCount; i++)
-                ByZdoId.Remove(ordered[i].Key);
         }
 
         private static bool IsCombatHintFresh(OwnerState state)

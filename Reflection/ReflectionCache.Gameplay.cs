@@ -10,10 +10,8 @@ namespace SkadiNet
         internal static Type PlayerType;
 
         internal static FieldInfo ZNetViewZdoField;
-        internal static FieldInfo CharacterNViewField;
-        internal static FieldInfo MonsterAINViewField;
+        internal static FieldInfo PlayerLocalPlayerField;
 
-        internal static MethodInfo PlayerGetPlayerIDMethod;
         internal static MethodInfo ZNetViewGetZDOMethod;
 
         private static void InitializeGameplayReflection()
@@ -21,10 +19,8 @@ namespace SkadiNet
             ZNetViewType = AccessTools.TypeByName("ZNetView");
             PlayerType = AccessTools.TypeByName("Player");
 
-            CharacterNViewField = FieldByQualifiedName("Character:m_nview");
-            MonsterAINViewField = FieldByQualifiedName("MonsterAI:m_nview");
             ZNetViewZdoField = SilentField(ZNetViewType, "m_zdo");
-            PlayerGetPlayerIDMethod = AccessTools.Method(PlayerType, "GetPlayerID");
+            PlayerLocalPlayerField = SilentField(PlayerType, "m_localPlayer");
             ZNetViewGetZDOMethod = AccessTools.Method(ZNetViewType, "GetZDO");
         }
     }

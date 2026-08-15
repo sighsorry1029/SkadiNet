@@ -10,16 +10,15 @@ namespace SkadiNet
     {
         None = 0,
         Compression = 1,
-        // Bit 2 is intentionally left unused. Older SkadiNet builds advertised ZDO delta here.
-        RpcAoi = 4
+        DungeonLayers = 1 << 1
     }
 
     internal sealed class PeerFeatureState
     {
         public object Rpc;
         public object Socket;
-        public long Uid;
         public bool RegisteredRpc;
+        public bool SendingHandshake;
         public bool HandshakeSent;
         public bool HandshakeReceived;
         public PeerFeatureFlags RemoteCapabilities;
@@ -35,7 +34,11 @@ namespace SkadiNet
         private static readonly object Lock = new object();
         private static readonly Dictionary<object, PeerFeatureState> ByRpc = new Dictionary<object, PeerFeatureState>();
         private static readonly Dictionary<object, PeerFeatureState> BySocket = new Dictionary<object, PeerFeatureState>();
-        private static readonly Dictionary<long, PeerFeatureState> ByUid = new Dictionary<long, PeerFeatureState>();
+
+        internal static bool Ready =>
+            ZPackageTools.Ready &&
+            ReflectionCache.ZRpcRegisterGenericPackageMethod != null &&
+            ReflectionCache.ZRpcInvokeMethod != null;
 
         internal static void Initialize()
         {
@@ -43,19 +46,31 @@ namespace SkadiNet
             {
                 ByRpc.Clear();
                 BySocket.Clear();
-                ByUid.Clear();
             }
         }
 
-        internal static PeerFeatureFlags LocalCapabilities
+        private static PeerFeatureFlags GetLocalCapabilities(object rpc)
         {
-            get
-            {
-                return PeerFeatureFlags.Compression | PeerFeatureFlags.RpcAoi;
-            }
+            object socket = NetReflection.GetSocketFromRpc(rpc);
+            PeerFeatureFlags capabilities = SupportsCompressionTransport(socket)
+                ? PeerFeatureFlags.Compression
+                : PeerFeatureFlags.None;
+            if (DungeonLayerFilter.CanNegotiate)
+                capabilities |= PeerFeatureFlags.DungeonLayers;
+            return capabilities;
         }
 
-        internal static PeerFeatureState GetOrCreateByRpc(object rpc, long uid = 0)
+        private static bool SupportsCompressionTransport(object socket)
+        {
+            return ZPackageTools.Ready &&
+                   socket != null &&
+                   ReflectionCache.ZSteamSocketType != null &&
+                   ReflectionCache.ZSteamSocketType.IsInstanceOfType(socket) &&
+                   ReflectionCache.ZSteamSocketSendMethod != null &&
+                   ReflectionCache.ZSteamSocketRecvMethod != null;
+        }
+
+        internal static PeerFeatureState GetOrCreateByRpc(object rpc)
         {
             if (rpc == null) return null;
 
@@ -63,14 +78,8 @@ namespace SkadiNet
             {
                 if (!ByRpc.TryGetValue(rpc, out PeerFeatureState state))
                 {
-                    state = new PeerFeatureState { Rpc = rpc, Uid = uid };
+                    state = new PeerFeatureState { Rpc = rpc };
                     ByRpc[rpc] = state;
-                }
-
-                if (uid != 0)
-                {
-                    state.Uid = uid;
-                    ByUid[uid] = state;
                 }
 
                 object socket = NetReflection.GetSocketFromRpc(rpc);
@@ -84,26 +93,7 @@ namespace SkadiNet
             }
         }
 
-        internal static PeerFeatureState GetBySocket(object socket)
-        {
-            if (socket == null) return null;
-            lock (Lock)
-            {
-                BySocket.TryGetValue(socket, out PeerFeatureState state);
-                return state;
-            }
-        }
-
-        internal static PeerFeatureState GetByUid(long uid)
-        {
-            lock (Lock)
-            {
-                ByUid.TryGetValue(uid, out PeerFeatureState state);
-                return state;
-            }
-        }
-
-        internal static void ClearPeer(object peerOrRpc, long uid)
+        internal static void ClearPeer(object peerOrRpc)
         {
             object rpc = NetReflection.GetPeerRpc(peerOrRpc);
             if (rpc == null && peerOrRpc != null && ReflectionCache.ZRpcType != null && ReflectionCache.ZRpcType.IsInstanceOfType(peerOrRpc))
@@ -114,23 +104,19 @@ namespace SkadiNet
             lock (Lock)
             {
                 PeerFeatureState state = null;
-                if (uid != 0) ByUid.TryGetValue(uid, out state);
-                if (state == null && rpc != null) ByRpc.TryGetValue(rpc, out state);
+                if (rpc != null) ByRpc.TryGetValue(rpc, out state);
                 if (state == null && socket != null) BySocket.TryGetValue(socket, out state);
 
-                if (uid != 0) ByUid.Remove(uid);
                 if (rpc != null) ByRpc.Remove(rpc);
                 if (socket != null) BySocket.Remove(socket);
 
                 if (state == null) return;
 
-                if (state.Uid != 0) ByUid.Remove(state.Uid);
                 if (state.Rpc != null) ByRpc.Remove(state.Rpc);
                 if (state.Socket != null) BySocket.Remove(state.Socket);
 
                 RemoveState(ByRpc, state);
                 RemoveState(BySocket, state);
-                RemoveState(ByUid, state);
             }
         }
 
@@ -151,80 +137,168 @@ namespace SkadiNet
 
         internal static bool IsCompressionActiveForSocket(object socket)
         {
-            if (!EffectiveConfig.CompressionEnabled) return false;
-            PeerFeatureState state = GetBySocket(socket);
-            if (state == null) return false;
-            if (state.CompressionFailures >= EffectiveConfig.CompressionFailureLimitPerPeer) return false;
-            return state.HandshakeReceived && Supports(state, PeerFeatureFlags.Compression);
+            if (!EffectiveConfig.CompressionEnabled || !SupportsCompressionTransport(socket)) return false;
+
+            lock (Lock)
+            {
+                if (!BySocket.TryGetValue(socket, out PeerFeatureState state)) return false;
+                if (state.CompressionFailures >= EffectiveConfig.CompressionFailureLimitPerPeer) return false;
+                return !state.SendingHandshake &&
+                       state.HandshakeSent &&
+                       state.HandshakeReceived &&
+                       Supports(state, PeerFeatureFlags.Compression);
+            }
         }
 
-        internal static bool IsRpcAoiActiveForUid(long uid)
+        internal static bool CanDecodeCompressionFromSocket(object socket)
         {
-            if (!EffectiveConfig.RpcAoiEnabled) return false;
-            PeerFeatureState state = GetByUid(uid);
-            if (state == null) return true;
-            return !state.HandshakeReceived || Supports(state, PeerFeatureFlags.RpcAoi);
+            if (!SupportsCompressionTransport(socket)) return false;
+
+            lock (Lock)
+            {
+                if (!BySocket.TryGetValue(socket, out PeerFeatureState state)) return false;
+                return state.HandshakeSent &&
+                       state.HandshakeReceived &&
+                       Supports(state, PeerFeatureFlags.Compression);
+            }
+        }
+
+        internal static bool IsDungeonLayerNegotiatedForPeer(object peer)
+        {
+            object rpc = NetReflection.GetPeerRpc(peer);
+            if (rpc == null) return false;
+
+            lock (Lock)
+            {
+                if (!ByRpc.TryGetValue(rpc, out PeerFeatureState state)) return false;
+                return state.HandshakeSent &&
+                       state.HandshakeReceived &&
+                       Supports(state, PeerFeatureFlags.DungeonLayers);
+            }
+        }
+
+        internal static bool HasNegotiatedDungeonLayerPeer()
+        {
+            lock (Lock)
+            {
+                foreach (PeerFeatureState state in ByRpc.Values)
+                {
+                    if (state.HandshakeSent &&
+                        state.HandshakeReceived &&
+                        Supports(state, PeerFeatureFlags.DungeonLayers))
+                        return true;
+                }
+            }
+            return false;
         }
 
         internal static void RecordCompressionFailure(object socket)
         {
-            PeerFeatureState state = GetBySocket(socket);
-            if (state == null) return;
-            state.CompressionFailures++;
+            if (socket == null) return;
+            lock (Lock)
+            {
+                if (BySocket.TryGetValue(socket, out PeerFeatureState state))
+                    state.CompressionFailures++;
+            }
         }
 
         internal static void OnNewConnection(object znetPeer)
         {
-            if (!ModConfig.Enabled.Value) return;
+            if (!Ready) return;
 
             object rpc = NetReflection.GetPeerRpc(znetPeer);
             if (rpc == null) return;
-            NetReflection.TryGetPeerUid(znetPeer, out long uid);
 
-            PeerFeatureState state = GetOrCreateByRpc(rpc, uid);
-            RegisterRpc(rpc, state);
+            PeerFeatureState state = GetOrCreateByRpc(rpc);
+            if (!RegisterRpc(rpc, state)) return;
             SendHello(rpc, state);
         }
 
-        private static void RegisterRpc(object rpc, PeerFeatureState state)
+        private static bool RegisterRpc(object rpc, PeerFeatureState state)
         {
-            if (rpc == null || state == null || state.RegisteredRpc) return;
+            if (rpc == null || state == null ||
+                !ZPackageTools.Ready ||
+                ReflectionCache.ZRpcRegisterGenericPackageMethod == null ||
+                ReflectionCache.ZRpcInvokeMethod == null ||
+                ReflectionCache.ZRpcType == null ||
+                ReflectionCache.ZPackageType == null)
+                return false;
+
+            lock (Lock)
+            {
+                if (state.RegisteredRpc) return true;
+            }
+
             try
             {
-                if (ReflectionCache.ZRpcRegisterGenericPackageMethod == null || ReflectionCache.ZRpcType == null || ReflectionCache.ZPackageType == null)
-                    return;
-
                 MethodInfo handler = typeof(FeatureNegotiation)
                     .GetMethod(nameof(RPC_Features_Generic), BindingFlags.Static | BindingFlags.NonPublic)
                     .MakeGenericMethod(ReflectionCache.ZRpcType, ReflectionCache.ZPackageType);
                 Type delegateType = typeof(Action<,>).MakeGenericType(ReflectionCache.ZRpcType, ReflectionCache.ZPackageType);
                 Delegate del = Delegate.CreateDelegate(delegateType, handler);
                 ReflectionCache.ZRpcRegisterGenericPackageMethod.Invoke(rpc, new object[] { RpcName, del });
-                state.RegisteredRpc = true;
+                lock (Lock)
+                {
+                    state.RegisteredRpc = true;
+                }
+                return true;
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                if (ModConfig.DebugLogging.Value) Plugin.Log.LogWarning($"Could not register {RpcName}: {ex.Message}");
+                return false;
             }
         }
 
-        private static void SendHello(object rpc, PeerFeatureState state)
+        private static void SendHello(object rpc, PeerFeatureState state, bool refresh = false)
         {
-            if (rpc == null || state == null || state.HandshakeSent) return;
+            if (rpc == null || state == null || !Ready) return;
+
+            lock (Lock)
+            {
+                if ((!refresh && state.HandshakeSent) || state.SendingHandshake || !state.RegisteredRpc) return;
+                state.SendingHandshake = true;
+            }
+
             try
             {
                 object pkg = ZPackageTools.NewPackage();
                 ZPackageTools.WriteInt(pkg, FeatureMagic);
                 ZPackageTools.WriteInt(pkg, ProtocolVersion);
-                ZPackageTools.WriteInt(pkg, (int)LocalCapabilities);
+                ZPackageTools.WriteInt(pkg, (int)GetLocalCapabilities(rpc));
                 ZPackageTools.WriteString(pkg, Plugin.ModVersion);
 
-                ReflectionCache.ZRpcInvokeMethod?.Invoke(rpc, new object[] { RpcName, new object[] { pkg } });
-                state.HandshakeSent = true;
+                ReflectionCache.ZRpcInvokeMethod.Invoke(rpc, new object[] { RpcName, new object[] { pkg } });
+                lock (Lock)
+                {
+                    state.HandshakeSent = true;
+                }
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                if (ModConfig.DebugLogging.Value) Plugin.Log.LogWarning($"Could not send SkadiNet feature handshake: {ex.Message}");
+            }
+            finally
+            {
+                lock (Lock)
+                {
+                    state.SendingHandshake = false;
+                }
+            }
+        }
+
+        internal static void RefreshLocalCapabilities()
+        {
+            if (!Ready) return;
+
+            List<PeerFeatureState> states;
+            lock (Lock)
+            {
+                states = new List<PeerFeatureState>(ByRpc.Values);
+            }
+
+            foreach (PeerFeatureState state in states)
+            {
+                if (state?.Rpc != null)
+                    SendHello(state.Rpc, state, true);
             }
         }
 
@@ -237,6 +311,8 @@ namespace SkadiNet
         {
             try
             {
+                if (!ZPackageTools.Ready) return;
+
                 PeerFeatureState state = GetOrCreateByRpc(rpc);
                 if (state == null || pkg == null) return;
 
@@ -250,22 +326,26 @@ namespace SkadiNet
                 }
 
                 int protocol = ZPackageTools.ReadInt(pkg);
+                if (protocol != ProtocolVersion)
+                    return;
+
                 int flagsRaw = ZPackageTools.ReadInt(pkg);
-                string remoteVersion = ZPackageTools.ReadString(pkg);
+                ZPackageTools.ReadString(pkg);
 
-                state.RemoteCapabilities = (PeerFeatureFlags)flagsRaw;
-                state.HandshakeReceived = protocol >= 1;
-
-                if (ModConfig.DebugLogging.Value)
-                    Plugin.Log.LogDebug($"SkadiNet feature handshake: protocol={protocol}, capabilities={state.RemoteCapabilities}, version={remoteVersion}, compression={EffectiveConfig.CompressionEnabled && Supports(state, PeerFeatureFlags.Compression)}, rpcAoi={EffectiveConfig.RpcAoiEnabled && Supports(state, PeerFeatureFlags.RpcAoi)}");
+                bool shouldReply;
+                lock (Lock)
+                {
+                    state.RemoteCapabilities = (PeerFeatureFlags)flagsRaw;
+                    state.HandshakeReceived = true;
+                    shouldReply = !state.HandshakeSent;
+                }
 
                 // If the remote initiated first, answer once.
-                if (!state.HandshakeSent)
+                if (shouldReply)
                     SendHello(rpc, state);
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                if (ModConfig.DebugLogging.Value) Plugin.Log.LogWarning($"SkadiNet feature handshake receive failed: {ex.Message}");
             }
         }
 
@@ -279,12 +359,19 @@ namespace SkadiNet
     [HarmonyPatch]
     internal static class ZNetOnNewConnectionFeatureHandshakePatch
     {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            return TargetMethod() != null;
+        }
+
         private static MethodBase TargetMethod()
         {
             Type znet = ReflectionCache.ZNetType ?? AccessTools.TypeByName("ZNet");
             Type peer = ReflectionCache.ZNetPeerType ?? AccessTools.TypeByName("ZNetPeer");
-            return AccessTools.Method(znet, "OnNewConnection", peer != null ? new[] { peer } : null)
-                   ?? AccessTools.Method(znet, "OnNewConnection");
+            return znet == null || peer == null
+                ? null
+                : AccessTools.Method(znet, "OnNewConnection", new[] { peer });
         }
 
         private static void Postfix(object __0)

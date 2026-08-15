@@ -10,3 +10,4 @@ if ([string]::IsNullOrWhiteSpace($ValheimDir)) {
 
 $env:VALHEIM_DIR = $ValheimDir
 dotnet build "$PSScriptRoot\..\SkadiNet.csproj" -c $Configuration
+exit $LASTEXITCODE

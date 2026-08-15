@@ -20,20 +20,6 @@ namespace SkadiNet
             catch { return null; }
         }
 
-        internal static Action<object, object> BoxedFieldSetter(FieldInfo field)
-        {
-            try
-            {
-                if (field == null || field.IsInitOnly) return null;
-                ParameterExpression instance = Expression.Parameter(typeof(object), "instance");
-                ParameterExpression value = Expression.Parameter(typeof(object), "value");
-                Expression target = field.IsStatic ? null : Expression.Convert(instance, field.DeclaringType);
-                Expression assign = Expression.Assign(Expression.Field(target, field), Expression.Convert(value, field.FieldType));
-                return Expression.Lambda<Action<object, object>>(assign, instance, value).Compile();
-            }
-            catch { return null; }
-        }
-
         internal static Func<object, float> SingleFieldGetter(FieldInfo field)
         {
             try
@@ -65,24 +51,6 @@ namespace SkadiNet
             catch { return null; }
         }
 
-        internal static Action<object, object> InstanceAction1(MethodInfo method)
-        {
-            try
-            {
-                if (method == null || method.ContainsGenericParameters) return null;
-                ParameterInfo[] parameters = method.GetParameters();
-                if (parameters.Length != 1) return null;
-
-                ParameterExpression instance = Expression.Parameter(typeof(object), "instance");
-                ParameterExpression arg = Expression.Parameter(typeof(object), "arg");
-                Expression target = method.IsStatic ? null : Expression.Convert(instance, method.DeclaringType);
-                MethodCallExpression call = Expression.Call(target, method, Expression.Convert(arg, parameters[0].ParameterType));
-                Expression body = method.ReturnType == typeof(void) ? (Expression)call : Expression.Block(call, Expression.Empty());
-                return Expression.Lambda<Action<object, object>>(body, instance, arg).Compile();
-            }
-            catch { return null; }
-        }
-
         internal static Func<object, Vector3> Vector3FieldGetter(FieldInfo field)
         {
             try
@@ -106,6 +74,53 @@ namespace SkadiNet
                 ParameterExpression instance = Expression.Parameter(typeof(object), "instance");
                 Expression target = method.IsStatic ? null : Expression.Convert(instance, method.DeclaringType);
                 return Expression.Lambda<Func<object, Vector3>>(Expression.Call(target, method), instance).Compile();
+            }
+            catch { return null; }
+        }
+
+        internal static Func<object, object, object> BoxedInstanceMethod1(MethodInfo method)
+        {
+            try
+            {
+                if (method == null || method.ContainsGenericParameters || method.GetParameters().Length != 1)
+                    return null;
+
+                ParameterExpression instance = Expression.Parameter(typeof(object), "instance");
+                ParameterExpression argument = Expression.Parameter(typeof(object), "argument");
+                Expression target = method.IsStatic ? null : Expression.Convert(instance, method.DeclaringType);
+                MethodCallExpression call = Expression.Call(target, method, Expression.Convert(argument, method.GetParameters()[0].ParameterType));
+                Expression body = method.ReturnType == typeof(void)
+                    ? Expression.Block(call, Expression.Constant(null))
+                    : Expression.Convert(call, typeof(object));
+                return Expression.Lambda<Func<object, object, object>>(body, instance, argument).Compile();
+            }
+            catch { return null; }
+        }
+
+        internal static Func<object, bool> BooleanInstanceMethod(MethodInfo method)
+        {
+            try
+            {
+                if (method == null || method.ContainsGenericParameters || method.ReturnType != typeof(bool) || method.GetParameters().Length != 0)
+                    return null;
+
+                ParameterExpression instance = Expression.Parameter(typeof(object), "instance");
+                Expression target = Expression.Convert(instance, method.DeclaringType);
+                return Expression.Lambda<Func<object, bool>>(Expression.Call(target, method), instance).Compile();
+            }
+            catch { return null; }
+        }
+
+        internal static Func<object, int> Int32InstanceMethod(MethodInfo method)
+        {
+            try
+            {
+                if (method == null || method.ContainsGenericParameters || method.ReturnType != typeof(int) || method.GetParameters().Length != 0)
+                    return null;
+
+                ParameterExpression instance = Expression.Parameter(typeof(object), "instance");
+                Expression target = Expression.Convert(instance, method.DeclaringType);
+                return Expression.Lambda<Func<object, int>>(Expression.Call(target, method), instance).Compile();
             }
             catch { return null; }
         }

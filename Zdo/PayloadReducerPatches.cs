@@ -59,31 +59,37 @@ namespace SkadiNet
 
         internal static bool ShouldAllowByTime(object zdo, int hash, PayloadCullValueKind kind)
         {
+            if (!TryBuildKey(zdo, hash, kind, out PayloadCullKey key)) return true;
+
             float forceRefresh = Math.Max(0.05f, EffectiveConfig.PayloadForceRefreshSeconds);
             double now = Time.realtimeSinceStartupAsDouble;
-            PayloadCullKey key = BuildKey(zdo, hash, kind);
 
             lock (Lock)
             {
                 PruneIfDue(now);
-                if (!LastAllowedByZdoKey.TryGetValue(key, out double last) || now - last >= forceRefresh)
+                if (LastAllowedByZdoKey.TryGetValue(key, out double last))
                 {
+                    if (now - last < forceRefresh) return false;
                     LastAllowedByZdoKey[key] = now;
                     return true;
                 }
-            }
 
-            return false;
+                if (LastAllowedByZdoKey.Count >= MaxEntries) return true;
+                LastAllowedByZdoKey.Add(key, now);
+                return true;
+            }
         }
 
         internal static void MarkAllowed(object zdo, int hash, PayloadCullValueKind kind)
         {
-            PayloadCullKey key = BuildKey(zdo, hash, kind);
+            if (!TryBuildKey(zdo, hash, kind, out PayloadCullKey key)) return;
+
             double now = Time.realtimeSinceStartupAsDouble;
             lock (Lock)
             {
                 PruneIfDue(now);
-                LastAllowedByZdoKey[key] = now;
+                if (LastAllowedByZdoKey.ContainsKey(key) || LastAllowedByZdoKey.Count < MaxEntries)
+                    LastAllowedByZdoKey[key] = now;
             }
         }
 
@@ -102,37 +108,30 @@ namespace SkadiNet
 
             foreach (PayloadCullKey key in expired)
                 LastAllowedByZdoKey.Remove(key);
-
-            TrimToLimit();
         }
 
-        private static void TrimToLimit()
+        private static bool TryBuildKey(object zdo, int hash, PayloadCullValueKind kind, out PayloadCullKey key)
         {
-            int removeCount = LastAllowedByZdoKey.Count - MaxEntries;
-            if (removeCount <= 0) return;
-
-            var ordered = new List<KeyValuePair<PayloadCullKey, double>>(LastAllowedByZdoKey);
-            ordered.Sort((left, right) => left.Value.CompareTo(right.Value));
-
-            for (int i = 0; i < removeCount; i++)
-                LastAllowedByZdoKey.Remove(ordered[i].Key);
-        }
-
-        private static PayloadCullKey BuildKey(object zdo, int hash, PayloadCullValueKind kind)
-        {
-            if (!ZdoReflection.TryGetIdKey(zdo, out ZdoIdKey zdoId))
-                zdoId = ZdoIdKey.FromRuntimeObject(zdo);
-            return new PayloadCullKey(zdoId, hash, kind);
+            key = default;
+            if (!ZdoReflection.TryGetIdKey(zdo, out ZdoIdKey zdoId)) return false;
+            key = new PayloadCullKey(zdoId, hash, kind);
+            return true;
         }
     }
 
     [HarmonyPatch]
     internal static class ZDOSetVector3ReducerPatch
     {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            return TargetMethod() != null;
+        }
+
         private static MethodBase TargetMethod()
         {
             Type zdo = ReflectionCache.ZDOType ?? AccessTools.TypeByName("ZDO");
-            return AccessTools.Method(zdo, "Set", new[] { typeof(int), typeof(Vector3) });
+            return zdo == null ? null : AccessTools.Method(zdo, "Set", new[] { typeof(int), typeof(Vector3) });
         }
 
         private static bool Prefix(object __instance, int __0, Vector3 __1)
@@ -168,10 +167,16 @@ namespace SkadiNet
     [HarmonyPatch]
     internal static class ZDOSetQuaternionReducerPatch
     {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            return TargetMethod() != null;
+        }
+
         private static MethodBase TargetMethod()
         {
             Type zdo = ReflectionCache.ZDOType ?? AccessTools.TypeByName("ZDO");
-            return AccessTools.Method(zdo, "Set", new[] { typeof(int), typeof(Quaternion) });
+            return zdo == null ? null : AccessTools.Method(zdo, "Set", new[] { typeof(int), typeof(Quaternion) });
         }
 
         private static bool Prefix(object __instance, int __0, Quaternion __1)

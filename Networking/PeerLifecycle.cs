@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 
@@ -7,65 +6,37 @@ namespace SkadiNet
 {
     internal static class PeerLifecycle
     {
-        internal static void ClearDisconnectedPeer(object zdoPeer)
+        internal static void ClearDisconnectedPeer(object peer)
         {
             long uid = 0;
-            NetReflection.TryGetPeerUid(zdoPeer, out uid);
+            NetReflection.TryGetPeerUid(peer, out uid);
 
-            FeatureNegotiation.ClearPeer(zdoPeer, uid);
-            PeerQualityMeter.ClearPeer(zdoPeer, uid);
+            TransportBackpressure.ClearPeer(peer);
+            FeatureNegotiation.ClearPeer(peer);
+            PeerQualityMeter.ClearPeer(peer);
             OwnershipManager.ClearPeer(uid);
-            ZDOManSendSchedulerPatch.ClearPeer(uid);
         }
     }
 
     [HarmonyPatch]
-    internal static class PeerLifecycleDisconnectPatch
+    internal static class PeerLifecycleDisposePatch
     {
-        private static IEnumerable<MethodBase> TargetMethods()
+        [HarmonyPrepare]
+        private static bool Prepare()
         {
-            var targets = new HashSet<MethodBase>();
-            AddNamedMethods(targets, ReflectionCache.ZNetType ?? AccessTools.TypeByName("ZNet"), "Disconnect", "OnDisconnected", "OnPeerDisconnected", "RemovePeer", "RPC_Disconnect");
-            AddNamedMethods(targets, ReflectionCache.ZDOManType ?? AccessTools.TypeByName("ZDOMan"), "RemovePeer", "RemoveZdoPeer", "DisconnectPeer");
-
-            foreach (MethodBase target in targets)
-                yield return target;
+            return TargetMethod() != null;
         }
 
-        private static void AddNamedMethods(HashSet<MethodBase> targets, Type type, params string[] names)
+        private static MethodBase TargetMethod()
         {
-            if (targets == null || type == null || names == null) return;
-
-            foreach (MethodInfo method in type.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
-            {
-                for (int i = 0; i < names.Length; i++)
-                {
-                    if (method.Name == names[i])
-                    {
-                        targets.Add(method);
-                        break;
-                    }
-                }
-            }
+            Type peer = ReflectionCache.ZNetPeerType ?? AccessTools.TypeByName("ZNetPeer");
+            return peer == null ? null : AccessTools.Method(peer, "Dispose", Type.EmptyTypes);
         }
 
-        private static void Postfix(object[] __args)
+        private static void Prefix(object __instance)
         {
-            if (__args == null) return;
-            for (int i = 0; i < __args.Length; i++)
-                TryClear(__args[i]);
-        }
-
-        private static void TryClear(object candidate)
-        {
-            if (candidate == null) return;
-
-            bool hasUid = NetReflection.TryGetPeerUid(candidate, out long uid) && uid != 0;
-            bool hasRpc = NetReflection.GetPeerRpc(candidate) != null;
-            bool isRpc = ReflectionCache.ZRpcType != null && ReflectionCache.ZRpcType.IsInstanceOfType(candidate);
-
-            if (hasUid || hasRpc || isRpc)
-                PeerLifecycle.ClearDisconnectedPeer(candidate);
+            if (__instance != null)
+                PeerLifecycle.ClearDisconnectedPeer(__instance);
         }
     }
 }

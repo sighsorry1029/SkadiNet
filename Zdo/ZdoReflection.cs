@@ -12,6 +12,8 @@ namespace SkadiNet
         private static Func<object, object> _zdoOwnerGetter;
         private static Func<object, object> _zdoPersistentGetter;
         private static Func<object, Vector3> _zdoPositionGetter;
+        private static Func<object, int> _zdoPrefabGetter;
+        private static Func<object, object, object> _zdoByIdGetter;
 
         internal static void Initialize()
         {
@@ -19,13 +21,9 @@ namespace SkadiNet
             _zdoOwnerGetter = ReflectionDelegateFactory.BoxedInstanceMethod(ReflectionCache.ZDOGetOwnerMethod);
             _zdoPersistentGetter = ReflectionDelegateFactory.BoxedInstanceMethod(ReflectionCache.ZDOPersistentGetter);
             _zdoPositionGetter = ReflectionDelegateFactory.Vector3InstanceMethod(ReflectionCache.ZDOGetPositionMethod);
+            _zdoPrefabGetter = ReflectionDelegateFactory.Int32InstanceMethod(ReflectionCache.ZDOGetPrefabMethod);
+            _zdoByIdGetter = ReflectionDelegateFactory.BoxedInstanceMethod1(ReflectionCache.ZDOManGetZDOMethod);
         }
-
-        internal static Type ZDOManType => ReflectionCache.ZDOManType;
-        internal static Type ZDOType => ReflectionCache.ZDOType;
-        internal static Type ZDOIDType => ReflectionCache.ZDOIDType;
-        internal static Type ZDOVarsType => ReflectionCache.ZDOVarsType;
-        internal static MethodInfo SendZDOsMethod => ReflectionCache.SendZDOsMethod;
 
         internal static object ZDOManInstance => ReflectionCache.ZDOManInstanceField?.GetValue(null);
 
@@ -43,24 +41,13 @@ namespace SkadiNet
 
         internal static bool TrySetOwner(object zdo, long uid)
         {
+            if (zdo == null || ReflectionCache.ZDOSetOwnerMethod == null) return false;
             try
             {
-                if (zdo == null) return false;
-                if (ReflectionCache.ZDOSetOwnerMethod != null)
-                {
-                    ReflectionCache.ZDOSetOwnerMethod.Invoke(zdo, new object[] { uid });
-                    return true;
-                }
-                if (ReflectionCache.ZDOSetOwnerInternalMethod != null)
-                {
-                    ReflectionCache.ZDOSetOwnerInternalMethod.Invoke(zdo, new object[] { uid });
-                    return true;
-                }
+                ReflectionCache.ZDOSetOwnerMethod.Invoke(zdo, new object[] { uid });
+                return true;
             }
-            catch (Exception ex)
-            {
-                if (ModConfig.DebugLogging.Value) Plugin.Log.LogWarning($"SetOwner failed: {ex.Message}");
-            }
+            catch { }
             return false;
         }
 
@@ -77,14 +64,10 @@ namespace SkadiNet
             if (zdo == null) return false;
 
             object id = GetIdObject(zdo);
-            if (TryGetIdKeyFromId(id, out key))
-                return true;
-
-            key = ZdoIdKey.FromRuntimeObject(zdo);
-            return true;
+            return TryGetIdKeyFromId(id, out key);
         }
 
-        internal static bool TryGetIdKeyFromId(object zdoId, out ZdoIdKey key)
+        private static bool TryGetIdKeyFromId(object zdoId, out ZdoIdKey key)
         {
             key = default;
             if (zdoId == null) return false;
@@ -140,28 +123,6 @@ namespace SkadiNet
             foreach (object peer in peers) yield return peer;
         }
 
-        internal static object GetById(object zdoId)
-        {
-            try
-            {
-                object man = ZDOManInstance;
-                if (man == null || zdoId == null || ReflectionCache.ZDOManGetZDOMethod == null) return null;
-                return ReflectionCache.ZDOManGetZDOMethod.Invoke(man, new[] { zdoId });
-            }
-            catch { return null; }
-        }
-
-        internal static bool IsIdNone(object zdoId)
-        {
-            try
-            {
-                if (zdoId == null) return true;
-                if (ReflectionCache.ZDOIDIsNoneMethod != null && ReflectionCache.ZDOIDIsNoneMethod.Invoke(zdoId, null) is bool b) return b;
-            }
-            catch { }
-            return false;
-        }
-
         internal static bool TryGetPersistent(object zdo, out bool persistent)
         {
             persistent = false;
@@ -201,16 +162,60 @@ namespace SkadiNet
             return false;
         }
 
-        internal static Vector3 GetPosition(object zdo, Vector3 fallback)
+        internal static bool TryGetPosition(object zdo, out Vector3 position)
         {
+            position = Vector3.zero;
+            if (zdo == null) return false;
+            if (TryGetVector3(_zdoPositionGetter, zdo, out position)) return true;
+
             try
             {
-                if (zdo == null) return fallback;
-                if (TryGetVector3(_zdoPositionGetter, zdo, out Vector3 p)) return p;
-                if (ReflectionCache.ZDOGetPositionMethod?.Invoke(zdo, null) is Vector3 reflected) return reflected;
+                if (ReflectionCache.ZDOGetPositionMethod?.Invoke(zdo, null) is Vector3 reflected)
+                {
+                    position = reflected;
+                    return true;
+                }
             }
             catch { }
-            return fallback;
+            return false;
+        }
+
+        internal static bool TryGetPrefabHash(object zdo, out int prefabHash)
+        {
+            prefabHash = 0;
+            if (zdo == null) return false;
+            try
+            {
+                if (_zdoPrefabGetter != null)
+                {
+                    prefabHash = _zdoPrefabGetter(zdo);
+                    return true;
+                }
+
+                if (ReflectionCache.ZDOGetPrefabMethod?.Invoke(zdo, null) is int reflected)
+                {
+                    prefabHash = reflected;
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        internal static bool TryGetZdo(object zdoId, out object zdo)
+        {
+            zdo = null;
+            if (zdoId == null) return false;
+            try
+            {
+                object zdoMan = ZDOManInstance;
+                if (zdoMan == null || ReflectionCache.ZDOManGetZDOMethod == null) return false;
+                zdo = _zdoByIdGetter != null
+                    ? _zdoByIdGetter(zdoMan, zdoId)
+                    : ReflectionCache.ZDOManGetZDOMethod.Invoke(zdoMan, new[] { zdoId });
+                return zdo != null;
+            }
+            catch { return false; }
         }
 
         private static object TryGet(Func<object, object> getter, object instance)

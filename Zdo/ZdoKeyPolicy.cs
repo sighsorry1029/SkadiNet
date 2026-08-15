@@ -9,25 +9,23 @@ namespace SkadiNet
     {
         private static readonly HashSet<int> KnownHashes = new HashSet<int>();
         private static readonly HashSet<int> CriticalHashes = new HashSet<int>();
-        private static readonly HashSet<int> VelocityLikeHashes = new HashSet<int>();
         private static readonly HashSet<int> PlayerLikeHashes = new HashSet<int>();
         private static readonly HashSet<int> ShipLikeHashes = new HashSet<int>();
-        private static bool _ready;
+        private static bool _ownershipReady;
         private static bool _loggedClassificationFailure;
 
-        internal static bool Ready => _ready;
+        internal static bool OwnershipReady => _ownershipReady;
 
         internal static void Initialize()
         {
             KnownHashes.Clear();
             CriticalHashes.Clear();
-            VelocityLikeHashes.Clear();
             PlayerLikeHashes.Clear();
             ShipLikeHashes.Clear();
-            _ready = false;
+            _ownershipReady = false;
             _loggedClassificationFailure = false;
 
-            Type vars = ZdoReflection.ZDOVarsType;
+            Type vars = ReflectionCache.ZDOVarsType;
             if (vars == null)
             {
                 Plugin.Log?.LogWarning("ZDO key policy unavailable; payload reduction and adaptive ownership will fail closed.");
@@ -47,9 +45,7 @@ namespace SkadiNet
                 bool critical =
                     n.Contains("owner") || n.Contains("target") || n.Contains("health") || n.Contains("level") ||
                     n.Contains("spawn") || n.Contains("dead") || n.Contains("attack") || n.Contains("tame") ||
-                    n.Contains("rider") || n.Contains("rudder") || n.Contains("bodyvel") || n.Contains("velocity") || n.Contains("velhash");
-
-                bool velocityLike = n.Contains("vel") || n.Contains("velocity") || n.Contains("body") || n.Contains("initvel");
+                    n.Contains("rider") || n.Contains("rudder") || n.Contains("vel") || n.Contains("body");
 
                 // Used only by Profile A ownership scanner. False positives are safer than stealing player ZDOs.
                 bool playerLike =
@@ -63,27 +59,27 @@ namespace SkadiNet
                     n.Contains("forward") || n.Contains("ashlandsailer");
 
                 if (critical) CriticalHashes.Add(hash);
-                if (velocityLike) VelocityLikeHashes.Add(hash);
                 if (playerLike) PlayerLikeHashes.Add(hash);
                 if (shipLike) ShipLikeHashes.Add(hash);
             }
 
-            _ready = KnownHashes.Count > 0 && HasRequiredExtraDataReaders();
-            if (!_ready)
+            _ownershipReady =
+                KnownHashes.Count > 0 &&
+                PlayerLikeHashes.Count > 0 &&
+                ShipLikeHashes.Count > 0 &&
+                HasRequiredExtraDataReaders();
+            if (!_ownershipReady)
             {
-                Plugin.Log?.LogWarning("ZDO key policy is incomplete; payload reduction and adaptive ownership will fail closed.");
+                Plugin.Log?.LogWarning("ZDO ownership classification is incomplete; adaptive ownership will fail closed.");
                 return;
             }
 
-            if (ModConfig.DebugLogging.Value)
-                Plugin.Log.LogInfo($"ZDO key policy initialized: known={KnownHashes.Count}, critical={CriticalHashes.Count}, velocityLike={VelocityLikeHashes.Count}, playerLike={PlayerLikeHashes.Count}, shipLike={ShipLikeHashes.Count}");
         }
 
         internal static bool ShouldNeverCull(int hash)
         {
-            if (!_ready || !KnownHashes.Contains(hash)) return true;
+            if (KnownHashes.Count == 0 || !KnownHashes.Contains(hash)) return true;
             if (CriticalHashes.Contains(hash)) return true;
-            if (VelocityLikeHashes.Contains(hash)) return true;
             return false;
         }
 
@@ -91,7 +87,7 @@ namespace SkadiNet
         {
             playerLike = false;
             shipLike = false;
-            if (!_ready || zdo == null)
+            if (!_ownershipReady || zdo == null)
             {
                 playerLike = true;
                 return;
@@ -131,9 +127,12 @@ namespace SkadiNet
                         return FailClassification(ref playerLike, "null extra-data entry");
                     if (!ReflectionCache.TryReadKeyValueKey(entry, out int key))
                         return FailClassification(ref playerLike, $"unsupported extra-data entry {entry.GetType().FullName}");
-                    if (PlayerLikeHashes.Contains(key)) playerLike = true;
+                    if (PlayerLikeHashes.Contains(key))
+                    {
+                        playerLike = true;
+                        return true;
+                    }
                     if (ShipLikeHashes.Contains(key)) shipLike = true;
-                    if (playerLike && shipLike) return true;
                 }
             }
             catch (Exception ex)

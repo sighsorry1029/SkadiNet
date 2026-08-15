@@ -26,10 +26,12 @@ namespace SkadiNet
         private static MethodInfo _size;
         private static MethodInfo _setPos;
         private static MethodInfo _getPos;
-        private static MethodInfo _loadBytes;
+
+        internal static bool Ready { get; private set; }
 
         internal static void Initialize()
         {
+            Ready = false;
             Type t = ReflectionCache.ZPackageType;
             if (t == null) return;
 
@@ -47,20 +49,32 @@ namespace SkadiNet
             _size = AccessTools.Method(t, "Size");
             _setPos = AccessTools.Method(t, "SetPos", new[] { typeof(int) });
             _getPos = AccessTools.Method(t, "GetPos");
-            _loadBytes = AccessTools.Method(t, "Load", new[] { typeof(byte[]) });
+
+            Ready =
+                _ctorEmpty != null &&
+                _ctorBytes != null &&
+                _writeInt != null &&
+                _writeString != null &&
+                _writeByteArray != null &&
+                _readInt != null &&
+                _readString != null &&
+                _readByteArray != null &&
+                _getArray != null &&
+                _size != null &&
+                _setPos != null &&
+                _getPos != null;
         }
 
         internal static object NewPackage()
         {
-            return _ctorEmpty?.Invoke(null) ?? Activator.CreateInstance(ReflectionCache.ZPackageType);
+            if (!Ready) throw new InvalidOperationException("ZPackage reflection is not ready.");
+            return _ctorEmpty.Invoke(null);
         }
 
         internal static object NewPackage(byte[] bytes)
         {
-            if (_ctorBytes != null) return _ctorBytes.Invoke(new object[] { bytes });
-            object pkg = NewPackage();
-            _loadBytes?.Invoke(pkg, new object[] { bytes });
-            return pkg;
+            if (!Ready) throw new InvalidOperationException("ZPackage reflection is not ready.");
+            return _ctorBytes.Invoke(new object[] { bytes });
         }
 
         internal static int Size(object pkg)
@@ -98,6 +112,8 @@ namespace SkadiNet
         internal static bool TryBuildCompressedPackage(object original, out object compressedPackage)
         {
             compressedPackage = null;
+            if (!Ready) return false;
+
             byte[] raw = GetArray(original);
             if (raw == null || raw.Length < Math.Max(64, EffectiveConfig.CompressionThresholdBytes) || raw.Length > MaxDecompressedPackageBytes)
                 return false;
@@ -125,8 +141,8 @@ namespace SkadiNet
         internal static bool TryDecompressPackage(object maybeCompressed, out object rawPackage)
         {
             rawPackage = maybeCompressed;
-            if (maybeCompressed == null) return false;
-            if (Size(maybeCompressed) < sizeof(int)) return false;
+            if (!Ready || maybeCompressed == null) return false;
+            if (Size(maybeCompressed) < sizeof(int) * 5) return false;
 
             int oldPos = GetPos(maybeCompressed);
             try
@@ -138,12 +154,22 @@ namespace SkadiNet
                 int protocol = ReadInt(maybeCompressed);
                 int algo = ReadInt(maybeCompressed);
                 int originalSize = ReadInt(maybeCompressed);
+
+                int lengthPosition = GetPos(maybeCompressed);
+                int compressedSize = ReadInt(maybeCompressed);
+                int remaining = Size(maybeCompressed) - GetPos(maybeCompressed);
+                if (compressedSize <= 0 ||
+                    compressedSize > remaining ||
+                    compressedSize > MaxDecompressedPackageBytes)
+                    throw new InvalidDataException($"Invalid SkadiNet compressed payload length {compressedSize}, remaining={remaining}.");
+
+                SetPos(maybeCompressed, lengthPosition);
                 byte[] compressed = ReadByteArray(maybeCompressed);
 
                 if (protocol != CompressionProtocol || algo != CompressionAlgoDeflate || originalSize <= 0 || originalSize > MaxDecompressedPackageBytes)
                     throw new InvalidDataException($"Unsupported SkadiNet compression header protocol={protocol}, algo={algo}, size={originalSize}");
-                if (compressed == null || compressed.Length <= 0)
-                    throw new InvalidDataException("SkadiNet compression payload is empty.");
+                if (compressed == null || compressed.Length != compressedSize)
+                    throw new InvalidDataException($"SkadiNet compression payload length mismatch expected={compressedSize}, actual={compressed?.Length ?? 0}.");
 
                 byte[] raw = Inflate(compressed, originalSize);
                 rawPackage = NewPackage(raw);
@@ -157,7 +183,7 @@ namespace SkadiNet
 
         internal static bool LooksCompressed(object pkg)
         {
-            if (pkg == null) return false;
+            if (!Ready || pkg == null) return false;
             int oldPos = GetPos(pkg);
             try
             {

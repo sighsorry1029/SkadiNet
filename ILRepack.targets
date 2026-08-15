@@ -43,16 +43,28 @@
     <Error Text="Thunderstore CHANGELOG.md not found. Expected $(ThunderstoreOutputDir)\CHANGELOG.md" Condition="!Exists('$(ThunderstoreOutputDir)\CHANGELOG.md')" />
     <Error Text="Thunderstore icon.png not found. Expected $(ThunderstoreOutputDir)\icon.png" Condition="!Exists('$(ThunderstoreOutputDir)\icon.png')" />
 
-    <Exec
-      Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\scripts\update-thunderstore-manifest.ps1&quot; -ManifestFile &quot;$(ThunderstoreOutputDir)\manifest.json&quot; -Version &quot;$(ThunderstorePackageVersion)&quot;"
-      Condition="'$(OS)' == 'Windows_NT'" />
+    <ReadLinesFromFile File="$(ThunderstoreOutputDir)\manifest.json" Condition="'$(OS)' != 'Windows_NT'">
+      <Output TaskParameter="Lines" ItemName="ThunderstoreManifestLines" />
+    </ReadLinesFromFile>
+    <ItemGroup Condition="'$(OS)' != 'Windows_NT'">
+      <ThunderstoreManifestVersionMatch
+        Include="@(ThunderstoreManifestLines)"
+        Condition="$([System.String]::Copy('%(Identity)').Contains('&quot;version_number&quot;: &quot;$(ThunderstorePackageVersion)&quot;'))" />
+    </ItemGroup>
+    <Error
+      Text="Thunderstore manifest version must match assembly version $(ThunderstorePackageVersion) on non-Windows builds."
+      Condition="'$(OS)' != 'Windows_NT' and '@(ThunderstoreManifestVersionMatch)' == ''" />
 
     <RemoveDir Directories="$(ThunderstoreStageDir)" Condition="Exists('$(ThunderstoreStageDir)')" />
     <MakeDir Directories="$(ThunderstoreOutputDir)" />
     <MakeDir Directories="$(ThunderstoreStageDir)" />
+    <Copy SourceFiles="$(ThunderstoreOutputDir)\manifest.json" DestinationFolder="$(ThunderstoreStageDir)" />
+
+    <Exec
+      Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\scripts\update-thunderstore-manifest.ps1&quot; -ManifestFile &quot;$(ThunderstoreStageDir)manifest.json&quot; -Version &quot;$(ThunderstorePackageVersion)&quot;"
+      Condition="'$(OS)' == 'Windows_NT'" />
 
     <ItemGroup>
-      <ThunderstoreRootFiles Include="$(ThunderstoreOutputDir)\manifest.json" />
       <ThunderstoreRootFiles Include="$(MSBuildProjectDirectory)\README.md" />
       <ThunderstoreRootFiles Include="$(ThunderstoreOutputDir)\CHANGELOG.md" />
       <ThunderstoreRootFiles Include="$(ThunderstoreOutputDir)\icon.png" />

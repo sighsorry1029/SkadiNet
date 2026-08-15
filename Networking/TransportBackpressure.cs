@@ -1,0 +1,597 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
+using HarmonyLib;
+using Steamworks;
+
+namespace SkadiNet
+{
+    internal static class TransportBackpressure
+    {
+        internal static readonly Guid SupportedSteamworksMvid = new Guid("50e564e4-c335-4be6-b5db-4a3aaf29991a");
+
+        private const int VanillaZdoLimitBytes = 10 * 1024;
+        private const int ResultOk = 1;
+        private const int ResultLimitExceeded = 25;
+        private const double BackoffResetSeconds = 1.0;
+
+        private static ConditionalWeakTable<object, SocketState> _states = new ConditionalWeakTable<object, SocketState>();
+        private static bool _nativeReady;
+        private static bool _useGameServerApi;
+        private static bool _statusFailureLogged;
+
+        internal static void Initialize()
+        {
+            _states = new ConditionalWeakTable<object, SocketState>();
+            _nativeReady = false;
+            _useGameServerApi = false;
+            _statusFailureLogged = false;
+        }
+
+        internal static void Shutdown()
+        {
+            _states = new ConditionalWeakTable<object, SocketState>();
+            _nativeReady = false;
+        }
+
+        internal static bool IsSupportedTarget(MethodBase target, bool logFailure)
+        {
+            bool supported = target != null &&
+                             target.Module.ModuleVersionId == ReflectionCache.VerifiedValheimMvid &&
+                             typeof(EResult).Module.ModuleVersionId == SupportedSteamworksMvid;
+            if (!supported && logFailure)
+            {
+                string valheim = target?.Module.ModuleVersionId.ToString() ?? "missing";
+                string steamworks = typeof(EResult).Module.ModuleVersionId.ToString();
+                Plugin.Log?.LogWarning(
+                    $"Shared Steam drain patch disabled for unverified binaries: Valheim MVID={valheim}, Steamworks MVID={steamworks}.");
+            }
+            return supported;
+        }
+
+        internal static bool ConfigureNativeAccess(MethodInfo nativeSend)
+        {
+            Type declaring = nativeSend?.DeclaringType;
+            if (declaring == typeof(SteamGameServerNetworkingSockets))
+                _useGameServerApi = true;
+            else if (declaring == typeof(SteamNetworkingSockets))
+                _useGameServerApi = false;
+            else
+                return false;
+
+            FieldInfo connection = ReflectionCache.ZSteamSocketConnectionField;
+            _nativeReady = connection != null && connection.FieldType == typeof(HSteamNetConnection);
+            return _nativeReady;
+        }
+
+        internal static bool ShouldPauseZdo(object zdoPeer, double now, out int queueBytes)
+        {
+            queueBytes = 0;
+            if (!TryGetPeerState(zdoPeer, out SocketState state)) return false;
+
+            bool queueKnown = NetReflection.TryGetSendQueueSizeForPeer(zdoPeer, out queueBytes);
+            lock (state)
+            {
+                bool initial = IsInitialSync(zdoPeer, state, now);
+                state.ZdoLimitBytes = queueKnown
+                    ? initial ? EffectiveConfig.InitialZdoTargetBytes : EffectiveConfig.NormalZdoTargetBytes
+                    : VanillaZdoLimitBytes;
+
+                if (!queueKnown)
+                {
+                    state.ZdoPaused = false;
+                    return false;
+                }
+
+                int high = initial ? EffectiveConfig.InitialZdoHighBytes : EffectiveConfig.NormalZdoHighBytes;
+                int low = initial ? EffectiveConfig.InitialZdoLowBytes : EffectiveConfig.NormalZdoLowBytes;
+
+                if (state.ZdoPaused)
+                {
+                    if (queueBytes <= low)
+                        state.ZdoPaused = false;
+                }
+                else if (queueBytes >= high)
+                {
+                    state.ZdoPaused = true;
+                }
+
+                return state.ZdoPaused;
+            }
+        }
+
+        internal static int GetZdoQueueLimit(object zdoPeer)
+        {
+            if (!EffectiveConfig.SchedulerEnabled ||
+                !NetReflection.TryGetPeerSocket(zdoPeer, out object socket) ||
+                !_states.TryGetValue(socket, out SocketState state))
+                return VanillaZdoLimitBytes;
+
+            lock (state)
+                return Math.Max(4096, state.ZdoLimitBytes);
+        }
+
+        internal static bool CanAttemptSend(object socket, byte[] head)
+        {
+            if (socket == null || head == null || !ModConfig.Enabled.Value) return true;
+
+            SocketState state = GetState(socket);
+            double now = NowSeconds();
+            lock (state)
+            {
+                if (state.Closing) return true;
+
+                if (now < state.BackoffUntil)
+                    return false;
+
+                int frame = UnityEngine.Time.frameCount;
+                if (state.Frame != frame)
+                {
+                    state.Frame = frame;
+                    state.FrameBytes = 0;
+                    state.FrameMessages = 0;
+                }
+
+                bool nativeKnown = TryGetNativeStatus(socket, state, now, out NativeStatus native);
+                if (nativeKnown)
+                {
+                    long pending = Math.Max(
+                        0L,
+                        (long)native.PendingReliable + native.PendingUnreliable + state.AcceptedBytesSinceStatus);
+                    if (state.NativePaused)
+                    {
+                        if (pending > EffectiveConfig.NativePendingLowBytes)
+                            return false;
+                        state.NativePaused = false;
+                    }
+
+                    if (!state.NativePaused)
+                    {
+                        bool oversizedHeadBlocked = head.Length > EffectiveConfig.NativePendingHighBytes &&
+                                                    pending > EffectiveConfig.NativePendingLowBytes;
+                        bool normalHeadBlocked = head.Length <= EffectiveConfig.NativePendingHighBytes &&
+                                                 pending + head.Length > EffectiveConfig.NativePendingHighBytes;
+                        if (pending >= EffectiveConfig.NativePendingHighBytes || oversizedHeadBlocked || normalHeadBlocked)
+                            state.NativePaused = true;
+                    }
+
+                    if (state.NativePaused)
+                        return false;
+
+                    if (state.BackoffLevel > 0 &&
+                        pending <= EffectiveConfig.NativePendingLowBytes &&
+                        now - state.LastLimitExceededAt >= BackoffResetSeconds)
+                    {
+                        state.BackoffLevel = 0;
+                        state.BackoffUntil = 0;
+                        state.CurrentBackoffMs = 0;
+                    }
+                }
+
+                int messageBudget = nativeKnown ? EffectiveConfig.DrainBudgetMessagesPerFrame : 1;
+                if (state.FrameMessages >= messageBudget ||
+                    (state.FrameMessages > 0 && state.FrameBytes + (long)head.Length > EffectiveConfig.DrainBudgetBytesPerFrame))
+                    return false;
+
+                state.FrameMessages++;
+                state.FrameBytes += head.Length;
+                return true;
+            }
+        }
+
+        internal static void RecordSendResult(object socket, object result, int headBytes)
+        {
+            if (socket == null || !ModConfig.Enabled.Value) return;
+            int resultCode;
+            try { resultCode = Convert.ToInt32(result); }
+            catch { return; }
+
+            SocketState state = GetState(socket);
+            double now = NowSeconds();
+            lock (state)
+            {
+                state.LastHeadBytes = Math.Max(0, headBytes);
+
+                if (resultCode == ResultOk)
+                {
+                    state.AcceptedBytesSinceStatus += Math.Max(0, headBytes);
+                    if (state.BackoffLevel > 0 && now - state.LastLimitExceededAt >= BackoffResetSeconds)
+                    {
+                        state.BackoffLevel = 0;
+                        state.BackoffUntil = 0;
+                        state.CurrentBackoffMs = 0;
+                    }
+                    return;
+                }
+
+                state.FailuresSinceLog++;
+                if (resultCode != ResultLimitExceeded) return;
+
+                state.BackoffLevel = Math.Min(5, state.BackoffLevel + 1);
+                state.CurrentBackoffMs = BackoffMilliseconds(state.BackoffLevel);
+                state.BackoffUntil = now + state.CurrentBackoffMs / 1000.0;
+                state.LastLimitExceededAt = now;
+                state.NativeStatusAt = -1;
+            }
+        }
+
+        internal static bool ShouldLogSendFailure(object socket, object result)
+        {
+            if (socket == null || !ModConfig.Enabled.Value) return true;
+
+            SocketState state = GetState(socket);
+            string message = null;
+            string resultName = result?.ToString() ?? "Unknown";
+            double now = NowSeconds();
+            lock (state)
+            {
+                if (now < state.NextFailureLogAt && string.Equals(state.LastLoggedResult, resultName, StringComparison.Ordinal))
+                {
+                    state.SuppressedFailureLogs++;
+                    return false;
+                }
+
+                state.LastLoggedResult = resultName;
+                state.NextFailureLogAt = now + EffectiveConfig.BackpressureSummarySeconds;
+                NativeStatus native = state.NativeStatus;
+                message =
+                    $"event=SteamBackpressure result={resultName} headBytes={state.LastHeadBytes} nativeStatusKnown={state.NativeStatusKnown} " +
+                    $"pendingReliable={native.PendingReliable} pendingUnreliable={native.PendingUnreliable} " +
+                    $"acceptedSinceStatus={state.AcceptedBytesSinceStatus} sentUnackedReliable={native.SentUnackedReliable} sendRate={native.SendRateBytesPerSecond} " +
+                    $"queueTimeUs={native.QueueTimeMicroseconds} backoffMs={state.CurrentBackoffMs} " +
+                    $"failures={state.FailuresSinceLog} suppressed={state.SuppressedFailureLogs}";
+                state.FailuresSinceLog = 0;
+                state.SuppressedFailureLogs = 0;
+            }
+
+            Plugin.Log?.LogWarning(message);
+            return false;
+        }
+
+        internal static void BeginClose(object socket)
+        {
+            if (socket == null) return;
+            SocketState state = GetState(socket);
+            lock (state) state.Closing = true;
+        }
+
+        internal static void EndClose(object socket)
+        {
+            if (socket != null) _states.Remove(socket);
+        }
+
+        internal static void ClearPeer(object peer)
+        {
+            if (NetReflection.TryGetPeerSocket(peer, out object socket))
+                _states.Remove(socket);
+        }
+
+        private static bool TryGetPeerState(object peer, out SocketState state)
+        {
+            state = null;
+            if (!NetReflection.TryGetPeerSocket(peer, out object socket)) return false;
+            state = GetState(socket);
+            return true;
+        }
+
+        private static SocketState GetState(object socket)
+        {
+            return _states.GetValue(socket, CreateState);
+        }
+
+        private static SocketState CreateState(object _)
+        {
+            return new SocketState();
+        }
+
+        private static bool IsInitialSync(object peer, SocketState state, double now)
+        {
+            if (!NetReflection.TryIsCharacterReady(peer, out bool ready) || !ready)
+            {
+                state.CharacterReadyAt = 0;
+                return true;
+            }
+
+            if (state.CharacterReadyAt <= 0)
+                state.CharacterReadyAt = now;
+            return now - state.CharacterReadyAt < EffectiveConfig.InitialSyncGraceSeconds;
+        }
+
+        private static bool TryGetNativeStatus(object socket, SocketState state, double now, out NativeStatus snapshot)
+        {
+            snapshot = default;
+            if (!_nativeReady) return false;
+
+            if (state.NativeStatusAt >= 0 && now - state.NativeStatusAt < EffectiveConfig.NativeStatusCacheSeconds)
+            {
+                snapshot = state.NativeStatus;
+                return state.NativeStatusKnown;
+            }
+
+            state.NativeStatusAt = now;
+            state.NativeStatusKnown = TryReadNativeStatus(socket, out snapshot);
+            if (state.NativeStatusKnown)
+            {
+                state.NativeStatus = snapshot;
+                state.AcceptedBytesSinceStatus = 0;
+                return true;
+            }
+
+            if (!_statusFailureLogged)
+            {
+                _statusFailureLogged = true;
+                Plugin.Log?.LogWarning("Steam realtime status is unavailable; using the conservative one-message-per-frame drain budget.");
+            }
+            return false;
+        }
+
+        private static bool TryReadNativeStatus(object socket, out NativeStatus snapshot)
+        {
+            snapshot = default;
+            try
+            {
+                object rawConnection = ReflectionCache.ZSteamSocketConnectionField?.GetValue(socket);
+                if (!(rawConnection is HSteamNetConnection connection) || connection == HSteamNetConnection.Invalid)
+                    return false;
+
+                var status = default(SteamNetConnectionRealTimeStatus_t);
+                var lane = default(SteamNetConnectionRealTimeLaneStatus_t);
+                EResult result = _useGameServerApi
+                    ? SteamGameServerNetworkingSockets.GetConnectionRealTimeStatus(connection, ref status, 0, ref lane)
+                    : SteamNetworkingSockets.GetConnectionRealTimeStatus(connection, ref status, 0, ref lane);
+                if (result != EResult.k_EResultOK) return false;
+
+                snapshot = new NativeStatus
+                {
+                    PendingReliable = Math.Max(0, status.m_cbPendingReliable),
+                    PendingUnreliable = Math.Max(0, status.m_cbPendingUnreliable),
+                    SentUnackedReliable = Math.Max(0, status.m_cbSentUnackedReliable),
+                    SendRateBytesPerSecond = Math.Max(0, status.m_nSendRateBytesPerSecond),
+                    QueueTimeMicroseconds = Math.Max(0, status.m_usecQueueTime.m_SteamNetworkingMicroseconds)
+                };
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static int BackoffMilliseconds(int level)
+        {
+            switch (level)
+            {
+                case 1: return 16;
+                case 2: return 32;
+                case 3: return 64;
+                case 4: return 128;
+                default: return 250;
+            }
+        }
+
+        private static double NowSeconds()
+        {
+            return Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+        }
+
+        private struct NativeStatus
+        {
+            internal int PendingReliable;
+            internal int PendingUnreliable;
+            internal int SentUnackedReliable;
+            internal int SendRateBytesPerSecond;
+            internal long QueueTimeMicroseconds;
+        }
+
+        private sealed class SocketState
+        {
+            internal int ZdoLimitBytes = VanillaZdoLimitBytes;
+            internal bool ZdoPaused;
+            internal double CharacterReadyAt;
+            internal int Frame = -1;
+            internal long FrameBytes;
+            internal int FrameMessages;
+            internal bool NativePaused;
+            internal NativeStatus NativeStatus;
+            internal bool NativeStatusKnown;
+            internal double NativeStatusAt = -1;
+            internal long AcceptedBytesSinceStatus;
+            internal int BackoffLevel;
+            internal int CurrentBackoffMs;
+            internal double BackoffUntil;
+            internal double LastLimitExceededAt;
+            internal int LastHeadBytes;
+            internal int FailuresSinceLog;
+            internal int SuppressedFailureLogs;
+            internal string LastLoggedResult;
+            internal double NextFailureLogAt;
+            internal bool Closing;
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class ZSteamSocketSendQueueBackpressurePatch
+    {
+        private static MethodBase TargetMethod()
+        {
+            Type socket = ReflectionCache.ZSteamSocketType ?? AccessTools.TypeByName("ZSteamSocket");
+            return socket == null ? null : AccessTools.Method(socket, "SendQueuedPackages", Type.EmptyTypes);
+        }
+
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            return TransportBackpressure.IsSupportedTarget(TargetMethod(), true);
+        }
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, ILGenerator generator)
+        {
+            var original = new List<CodeInstruction>(instructions);
+            var codes = new List<CodeInstruction>(original);
+
+            int peekIndex = UniqueCall(codes, "Peek");
+            int sendIndex = UniqueCall(codes, "SendMessageToConnection");
+            int freeIndex = UniqueCall(codes, "FreeHGlobal");
+            int dequeueIndex = UniqueCall(codes, "Dequeue");
+            int logIndex = UniqueString(codes, "Failed to send data ");
+
+            int headStoreIndex = peekIndex >= 0 ? NextStore(codes, peekIndex + 1) : -1;
+            int resultStoreIndex = sendIndex >= 0 ? NextStore(codes, sendIndex + 1) : -1;
+            int headLocal = headStoreIndex >= 0 ? StoreLocalIndex(codes[headStoreIndex]) : -1;
+            int resultLocal = resultStoreIndex >= 0 ? StoreLocalIndex(codes[resultStoreIndex]) : -1;
+            MethodInfo nativeSend = sendIndex >= 0 ? codes[sendIndex].operand as MethodInfo : null;
+
+            bool valid = peekIndex >= 0 && sendIndex > headStoreIndex && freeIndex > resultStoreIndex &&
+                         dequeueIndex > freeIndex && logIndex > dequeueIndex && headLocal >= 0 && resultLocal >= 0 &&
+                         nativeSend?.ReturnType.IsEnum == true &&
+                         TransportBackpressure.ConfigureNativeAccess(nativeSend);
+            if (!valid)
+            {
+                Plugin.Log?.LogWarning("Shared Steam drain patch skipped: SendQueuedPackages IL anchors did not match the verified target.");
+                return original;
+            }
+
+            InsertFailureLogGate(codes, logIndex, resultLocal, nativeSend.ReturnType, generator);
+            InsertResultRecorder(codes, freeIndex + 1, headLocal, resultLocal, nativeSend.ReturnType);
+            InsertAttemptGate(codes, headStoreIndex + 1, headLocal, generator);
+
+            Plugin.Log?.LogInfo("Shared Steam drain backpressure enabled for the verified Valheim server transport.");
+            return codes;
+        }
+
+        private static void InsertAttemptGate(List<CodeInstruction> codes, int index, int headLocal, ILGenerator generator)
+        {
+            Label proceed = generator.DefineLabel();
+            codes[index].labels.Add(proceed);
+            codes.InsertRange(index, new[]
+            {
+                new CodeInstruction(OpCodes.Ldarg_0),
+                LoadLocal(headLocal),
+                new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(TransportBackpressure), nameof(TransportBackpressure.CanAttemptSend))),
+                new CodeInstruction(OpCodes.Brtrue, proceed),
+                new CodeInstruction(OpCodes.Ret)
+            });
+        }
+
+        private static void InsertResultRecorder(List<CodeInstruction> codes, int index, int headLocal, int resultLocal, Type resultType)
+        {
+            codes.InsertRange(index, new[]
+            {
+                new CodeInstruction(OpCodes.Ldarg_0),
+                LoadLocal(resultLocal),
+                new CodeInstruction(OpCodes.Box, resultType),
+                LoadLocal(headLocal),
+                new CodeInstruction(OpCodes.Ldlen),
+                new CodeInstruction(OpCodes.Conv_I4),
+                new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(TransportBackpressure), nameof(TransportBackpressure.RecordSendResult)))
+            });
+        }
+
+        private static void InsertFailureLogGate(List<CodeInstruction> codes, int index, int resultLocal, Type resultType, ILGenerator generator)
+        {
+            CodeInstruction originalLogStart = codes[index];
+            Label log = generator.DefineLabel();
+            var gateStart = new CodeInstruction(OpCodes.Ldarg_0);
+            gateStart.labels.AddRange(originalLogStart.labels);
+            gateStart.blocks.AddRange(originalLogStart.blocks);
+            originalLogStart.labels.Clear();
+            originalLogStart.blocks.Clear();
+            originalLogStart.labels.Add(log);
+
+            codes.InsertRange(index, new[]
+            {
+                gateStart,
+                LoadLocal(resultLocal),
+                new CodeInstruction(OpCodes.Box, resultType),
+                new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(TransportBackpressure), nameof(TransportBackpressure.ShouldLogSendFailure))),
+                new CodeInstruction(OpCodes.Brtrue, log),
+                new CodeInstruction(OpCodes.Ret)
+            });
+        }
+
+        private static int UniqueCall(IList<CodeInstruction> codes, string methodName)
+        {
+            int found = -1;
+            for (int i = 0; i < codes.Count; i++)
+            {
+                if (!(codes[i].operand is MethodInfo method) || method.Name != methodName) continue;
+                if (found >= 0) return -1;
+                found = i;
+            }
+            return found;
+        }
+
+        private static int UniqueString(IList<CodeInstruction> codes, string value)
+        {
+            int found = -1;
+            for (int i = 0; i < codes.Count; i++)
+            {
+                if (!(codes[i].operand is string text) || text != value) continue;
+                if (found >= 0) return -1;
+                found = i;
+            }
+            return found;
+        }
+
+        private static int NextStore(IList<CodeInstruction> codes, int start)
+        {
+            for (int i = start; i < Math.Min(codes.Count, start + 3); i++)
+            {
+                if (StoreLocalIndex(codes[i]) >= 0) return i;
+            }
+            return -1;
+        }
+
+        private static int StoreLocalIndex(CodeInstruction code)
+        {
+            if (code.opcode == OpCodes.Stloc_0) return 0;
+            if (code.opcode == OpCodes.Stloc_1) return 1;
+            if (code.opcode == OpCodes.Stloc_2) return 2;
+            if (code.opcode == OpCodes.Stloc_3) return 3;
+            if (code.opcode != OpCodes.Stloc && code.opcode != OpCodes.Stloc_S) return -1;
+            if (code.operand is LocalBuilder local) return local.LocalIndex;
+            if (code.operand is int index) return index;
+            if (code.operand is byte shortIndex) return shortIndex;
+            return -1;
+        }
+
+        private static CodeInstruction LoadLocal(int index)
+        {
+            switch (index)
+            {
+                case 0: return new CodeInstruction(OpCodes.Ldloc_0);
+                case 1: return new CodeInstruction(OpCodes.Ldloc_1);
+                case 2: return new CodeInstruction(OpCodes.Ldloc_2);
+                case 3: return new CodeInstruction(OpCodes.Ldloc_3);
+                default: return new CodeInstruction(index <= byte.MaxValue ? OpCodes.Ldloc_S : OpCodes.Ldloc, index);
+            }
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class ZSteamSocketCloseBackpressurePatch
+    {
+        private static MethodBase TargetMethod()
+        {
+            Type socket = ReflectionCache.ZSteamSocketType ?? AccessTools.TypeByName("ZSteamSocket");
+            return socket == null ? null : AccessTools.Method(socket, "Close", Type.EmptyTypes);
+        }
+
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            return TransportBackpressure.IsSupportedTarget(TargetMethod(), false);
+        }
+
+        private static void Prefix(object __instance)
+        {
+            TransportBackpressure.BeginClose(__instance);
+        }
+
+        private static Exception Finalizer(object __instance, Exception __exception)
+        {
+            TransportBackpressure.EndClose(__instance);
+            return __exception;
+        }
+    }
+}

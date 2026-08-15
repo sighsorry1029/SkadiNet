@@ -1,0 +1,705 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
+using BepInEx.Bootstrap;
+using HarmonyLib;
+using UnityEngine;
+
+namespace SkadiNet
+{
+    internal static class DungeonLayerFilter
+    {
+        private const string DungeonSplitterGuid = "dungeon_splitter";
+        private static readonly Guid SupportedClientValheimMvid = new Guid("e4cfc702-61ab-46d1-9f39-cc2deb9bc839");
+
+        private static HashSet<int> _alwaysLoad = new HashSet<int>();
+        private static HashSet<int> _alwaysSend = new HashSet<int>();
+        private static HashSet<int> _customAlwaysSend = new HashSet<int>();
+
+        private static bool _serverPatchReady;
+        private static bool _clientPatchReady;
+        private static bool _areaReadyPatchReady;
+        private static bool _ownershipPatchReady;
+        private static bool _prefabPatchReady;
+        private static bool _prefabPoliciesReady;
+        private static bool _dungeonSplitterInstalled;
+        private static bool _active;
+
+        private static bool _hasClientLayer;
+        private static bool _clientDungeon;
+        private static bool _previousDungeon;
+        private static double _previousLayerUntil;
+        [ThreadStatic] private static bool _ownershipCheckActive;
+
+        internal static void Initialize()
+        {
+            _serverPatchReady = false;
+            _clientPatchReady = false;
+            _areaReadyPatchReady = false;
+            _ownershipPatchReady = false;
+            _prefabPatchReady = false;
+            _prefabPoliciesReady = false;
+            _active = false;
+            _hasClientLayer = false;
+            _previousLayerUntil = 0;
+
+            _dungeonSplitterInstalled = Chainloader.PluginInfos.ContainsKey(DungeonSplitterGuid);
+            _alwaysLoad = CreateBaseAlwaysLoad();
+            _alwaysSend = CreateBaseAlwaysSend();
+            RebuildCustomAlwaysSend();
+
+            ModConfig.DungeonLayerFiltering.SettingChanged += OnLayerSettingChanged;
+            ModConfig.Enabled.SettingChanged += OnLayerSettingChanged;
+            ModConfig.DungeonLayerAlwaysSendPrefabs.SettingChanged += OnCustomPrefabsChanged;
+        }
+
+        internal static void Shutdown()
+        {
+            _active = false;
+            if (ModConfig.DungeonLayerFiltering != null)
+                ModConfig.DungeonLayerFiltering.SettingChanged -= OnLayerSettingChanged;
+            if (ModConfig.Enabled != null)
+                ModConfig.Enabled.SettingChanged -= OnLayerSettingChanged;
+            if (ModConfig.DungeonLayerAlwaysSendPrefabs != null)
+                ModConfig.DungeonLayerAlwaysSendPrefabs.SettingChanged -= OnCustomPrefabsChanged;
+
+            _hasClientLayer = false;
+            _previousLayerUntil = 0;
+        }
+
+        internal static void LogStartupStatus()
+        {
+            if (!EffectiveConfig.DungeonLayerFilteringEnabled) return;
+
+            if (_dungeonSplitterInstalled)
+            {
+                Plugin.Log.LogWarning("Dungeon layer filtering disabled because Dungeon Splitter is installed. Use only one layer filter.");
+                return;
+            }
+
+            if (!PatchTargetsReady)
+            {
+                Plugin.Log.LogWarning("Dungeon layer filtering disabled because the current Valheim methods did not match the verified build.");
+                return;
+            }
+
+            Plugin.Log.LogInfo("Dungeon layer filtering is enabled; prefab policies will activate when the world scene is ready.");
+        }
+
+        internal static bool IsSupportedTarget(MethodBase target)
+        {
+            if (target == null) return false;
+            Guid mvid = target.Module.ModuleVersionId;
+            return mvid == ReflectionCache.VerifiedValheimMvid || mvid == SupportedClientValheimMvid;
+        }
+
+        internal static void MarkServerPatch(bool ready)
+        {
+            _serverPatchReady = ready;
+            RefreshActive();
+        }
+
+        internal static void MarkClientPatch(bool ready)
+        {
+            _clientPatchReady = ready;
+            RefreshActive();
+        }
+
+        internal static void MarkAreaReadyPatch(bool ready)
+        {
+            _areaReadyPatchReady = ready;
+            RefreshActive();
+        }
+
+        internal static void MarkOwnershipPatch(bool ready)
+        {
+            _ownershipPatchReady = ready;
+            RefreshActive();
+        }
+
+        internal static void MarkPrefabPatch(bool ready)
+        {
+            _prefabPatchReady = ready;
+            RefreshActive();
+        }
+
+        private static bool PatchTargetsReady =>
+            _serverPatchReady && _clientPatchReady && _areaReadyPatchReady && _ownershipPatchReady && _prefabPatchReady;
+
+        private static bool Active => _active;
+        internal static bool CanNegotiate =>
+            FeatureNegotiation.Ready &&
+            !_dungeonSplitterInstalled &&
+            PatchTargetsReady &&
+            _prefabPoliciesReady;
+        private static bool ClientSessionActive =>
+            Active && (FeatureNegotiation.HasNegotiatedDungeonLayerPeer() || NetReflection.IsServer());
+
+        internal static void RefreshPrefabPolicies()
+        {
+            var alwaysLoad = CreateBaseAlwaysLoad();
+            var alwaysSend = CreateBaseAlwaysSend();
+
+            try
+            {
+                object scene = ReflectionCache.ZNetSceneInstanceField?.GetValue(null);
+                var prefabs = scene == null ? null : ReflectionCache.ZNetSceneNamedPrefabsField?.GetValue(scene) as IDictionary;
+                if (prefabs == null)
+                {
+                    _prefabPoliciesReady = false;
+                    RefreshActive();
+                    FeatureNegotiation.RefreshLocalCapabilities();
+                    Plugin.Log?.LogWarning("Dungeon layer filtering is waiting for ZNetScene prefab data.");
+                    return;
+                }
+
+                foreach (DictionaryEntry entry in prefabs)
+                {
+                    if (!(entry.Value is GameObject prefab)) continue;
+                    int hash = entry.Key is int key ? key : StableHash(prefab.name);
+
+                    try
+                    {
+                        if (ReflectionCache.TeleportType != null && prefab.GetComponentInChildren(ReflectionCache.TeleportType, true) != null)
+                            alwaysLoad.Add(hash);
+                        if (ReflectionCache.DungeonGeneratorType != null && prefab.GetComponent(ReflectionCache.DungeonGeneratorType) != null)
+                            alwaysSend.Add(hash);
+                    }
+                    catch { }
+                }
+
+                _alwaysLoad = alwaysLoad;
+                _alwaysSend = alwaysSend;
+                _prefabPoliciesReady = true;
+                RefreshActive();
+                FeatureNegotiation.RefreshLocalCapabilities();
+            }
+            catch (Exception ex)
+            {
+                _prefabPoliciesReady = false;
+                RefreshActive();
+                FeatureNegotiation.RefreshLocalCapabilities();
+                Plugin.Log?.LogWarning($"Dungeon layer prefab policy initialization failed; vanilla behavior retained: {ex.Message}");
+            }
+        }
+
+        internal static void FilterServerCandidates(object peer, IList nearObjects, IList distantObjects)
+        {
+            if (!Active ||
+                !FeatureNegotiation.IsDungeonLayerNegotiatedForPeer(peer) ||
+                !TryGetPeerPosition(peer, out Vector3 peerPosition))
+                return;
+
+            bool dungeon = IsDungeon(peerPosition);
+            FilterCandidates(nearObjects, dungeon, false, false, true, true);
+            FilterCandidates(distantObjects, dungeon, false, false, false, false);
+        }
+
+        internal static void FilterClientCandidates(IList nearObjects, IList distantObjects)
+        {
+            if (!ClientSessionActive || !HasLocalPlayer() || !NetReflection.TryGetReferencePosition(out Vector3 referencePosition)) return;
+
+            UpdateClientLayer(referencePosition, out bool dungeon, out bool allowPrevious, out bool previousDungeon);
+            FilterCandidates(nearObjects, dungeon, allowPrevious, previousDungeon, true, false);
+            FilterCandidates(distantObjects, dungeon, allowPrevious, previousDungeon, false, false);
+        }
+
+        internal static void FilterAreaReadyCandidates(Vector3 point, IList objects)
+        {
+            if (!ClientSessionActive) return;
+            FilterCandidates(objects, IsDungeon(point), false, false, true, false);
+        }
+
+        internal static void RefreshOwnershipReferencePosition(object zdoMan, ref Vector3 referencePosition, long uid)
+        {
+            _ownershipCheckActive = false;
+            if (!Active || uid == 0) return;
+
+            if (ZdoReflection.TryGetServerSessionId(out long serverUid) && uid == serverUid)
+            {
+                _ownershipCheckActive = true;
+                if (NetReflection.TryGetReferencePosition(out Vector3 serverPosition))
+                    referencePosition = serverPosition;
+                return;
+            }
+
+            foreach (object peer in ZdoReflection.EnumeratePeers(zdoMan))
+            {
+                if (!NetReflection.TryGetPeerUid(peer, out long peerUid) || peerUid != uid) continue;
+                _ownershipCheckActive = true;
+                if (TryGetPeerPosition(peer, out Vector3 peerPosition))
+                    referencePosition = peerPosition;
+                return;
+            }
+        }
+
+        internal static bool IsSameOwnershipLayer(object zdo, Vector3 referencePosition, long uid)
+        {
+            if (!_ownershipCheckActive || uid == 0 || zdo == null) return true;
+            return !ZdoReflection.TryGetPosition(zdo, out Vector3 position) || IsDungeon(position) == IsDungeon(referencePosition);
+        }
+
+        internal static bool IsOwnershipCandidateAllowed(Vector3 zdoPosition, Vector3 peerPosition)
+        {
+            return !Active || IsDungeon(zdoPosition) == IsDungeon(peerPosition);
+        }
+
+        internal static bool TryGetPeerPosition(object peer, out Vector3 position)
+        {
+            position = Vector3.zero;
+            if (peer == null) return false;
+            if (!Active) return NetReflection.TryGetPeerRefPos(peer, out position);
+
+            if (NetReflection.TryGetPeerCharacterId(peer, out object characterId) &&
+                ZdoReflection.TryGetZdo(characterId, out object characterZdo) &&
+                ZdoReflection.TryGetPosition(characterZdo, out position))
+                return true;
+
+            return NetReflection.TryGetPeerRefPos(peer, out position);
+        }
+
+        internal static int FindUniqueCall(IList<CodeInstruction> codes, MethodInfo method)
+        {
+            if (codes == null || method == null) return -1;
+            int found = -1;
+            for (int i = 0; i < codes.Count; i++)
+            {
+                if (!Calls(codes[i], method)) continue;
+                if (found >= 0) return -1;
+                found = i;
+            }
+            return found;
+        }
+
+        internal static int FindCallByName(IList<CodeInstruction> codes, string name, int startIndex)
+        {
+            if (codes == null) return -1;
+            for (int i = Math.Max(0, startIndex); i < codes.Count; i++)
+            {
+                if (codes[i].operand is MethodBase method && method.Name == name)
+                    return i;
+            }
+            return -1;
+        }
+
+        internal static bool Calls(CodeInstruction code, MethodInfo method)
+        {
+            return code != null && method != null && code.operand is MethodInfo called && called == method;
+        }
+
+        internal static bool SafeToInsertAfter(IList<CodeInstruction> codes, int index)
+        {
+            if (codes == null || index < 0 || index + 1 >= codes.Count) return false;
+            CodeInstruction next = codes[index + 1];
+            return next.labels.Count == 0 && next.blocks.Count == 0;
+        }
+
+        private static void FilterCandidates(
+            IList objects,
+            bool dungeon,
+            bool allowPrevious,
+            bool previousDungeon,
+            bool allowAlwaysLoad,
+            bool allowAlwaysSend)
+        {
+            if (objects == null) return;
+
+            int originalCount = objects.Count;
+            int keptCount = 0;
+            for (int i = 0; i < originalCount; i++)
+            {
+                object zdo = objects[i];
+                if (!ShouldKeep(zdo, dungeon, allowPrevious, previousDungeon, allowAlwaysLoad, allowAlwaysSend)) continue;
+                if (keptCount != i) objects[keptCount] = zdo;
+                keptCount++;
+            }
+
+            for (int i = originalCount - 1; i >= keptCount; i--)
+                objects.RemoveAt(i);
+        }
+
+        private static bool ShouldKeep(
+            object zdo,
+            bool dungeon,
+            bool allowPrevious,
+            bool previousDungeon,
+            bool allowAlwaysLoad,
+            bool allowAlwaysSend)
+        {
+            if (zdo == null || !ZdoReflection.TryGetPosition(zdo, out Vector3 position)) return true;
+
+            bool zdoDungeon = IsDungeon(position);
+            if (zdoDungeon == dungeon || (allowPrevious && zdoDungeon == previousDungeon)) return true;
+            if (!allowAlwaysLoad && !allowAlwaysSend) return false;
+            if (!ZdoReflection.TryGetPrefabHash(zdo, out int prefabHash)) return true;
+            if (allowAlwaysLoad && _alwaysLoad.Contains(prefabHash)) return true;
+            return allowAlwaysSend && (_alwaysSend.Contains(prefabHash) || _customAlwaysSend.Contains(prefabHash));
+        }
+
+        private static void UpdateClientLayer(Vector3 referencePosition, out bool dungeon, out bool allowPrevious, out bool previousDungeon)
+        {
+            dungeon = IsDungeon(referencePosition);
+            double now = Time.realtimeSinceStartupAsDouble;
+
+            if (!_hasClientLayer)
+            {
+                _hasClientLayer = true;
+                _clientDungeon = dungeon;
+                _previousLayerUntil = 0;
+            }
+            else if (_clientDungeon != dungeon)
+            {
+                _previousDungeon = _clientDungeon;
+                _clientDungeon = dungeon;
+                _previousLayerUntil = now + EffectiveConfig.DungeonLayerTransitionGraceSeconds;
+            }
+
+            allowPrevious = now < _previousLayerUntil;
+            previousDungeon = _previousDungeon;
+        }
+
+        private static bool HasLocalPlayer()
+        {
+            try { return ReflectionCache.PlayerLocalPlayerField?.GetValue(null) != null; }
+            catch { return false; }
+        }
+
+        private static bool IsDungeon(Vector3 position)
+        {
+            return position.y >= EffectiveConfig.DungeonLayerHeight;
+        }
+
+        private static HashSet<int> CreateBaseAlwaysLoad()
+        {
+            return new HashSet<int>
+            {
+                StableHash("LocationProxy"),
+                StableHash("_ZoneCtrl"),
+                StableHash("_TerrainCompiler")
+            };
+        }
+
+        private static HashSet<int> CreateBaseAlwaysSend()
+        {
+            return new HashSet<int> { StableHash("Player") };
+        }
+
+        private static void RebuildCustomAlwaysSend()
+        {
+            var hashes = new HashSet<int>();
+            string value = ModConfig.DungeonLayerAlwaysSendPrefabs?.Value ?? string.Empty;
+            string[] names = value.Split(',');
+            foreach (string raw in names)
+            {
+                string name = raw.Trim();
+                if (name.Length > 0) hashes.Add(StableHash(name));
+            }
+            _customAlwaysSend = hashes;
+        }
+
+        private static int StableHash(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return 0;
+            unchecked
+            {
+                int hash1 = 5381;
+                int hash2 = hash1;
+                for (int i = 0; i < value.Length && value[i] != '\0'; i += 2)
+                {
+                    hash1 = ((hash1 << 5) + hash1) ^ value[i];
+                    if (i == value.Length - 1 || value[i + 1] == '\0') break;
+                    hash2 = ((hash2 << 5) + hash2) ^ value[i + 1];
+                }
+                return hash1 + hash2 * 1566083941;
+            }
+        }
+
+        private static void OnLayerSettingChanged(object sender, EventArgs args)
+        {
+            _hasClientLayer = false;
+            _previousLayerUntil = 0;
+            RefreshActive();
+        }
+
+        private static void OnCustomPrefabsChanged(object sender, EventArgs args)
+        {
+            RebuildCustomAlwaysSend();
+        }
+
+        private static void RefreshActive()
+        {
+            _active = EffectiveConfig.DungeonLayerFilteringEnabled &&
+                      FeatureNegotiation.Ready &&
+                      !_dungeonSplitterInstalled &&
+                      PatchTargetsReady &&
+                      _prefabPoliciesReady;
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class DungeonLayerCreateSyncListPatch
+    {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            DungeonLayerFilter.MarkServerPatch(false);
+            MethodBase target = TargetMethod();
+            return DungeonLayerFilter.IsSupportedTarget(target) &&
+                   ReflectionCache.ZDOManTempSectorObjectsField != null &&
+                   ReflectionCache.ZDOManTempToSyncDistantField != null;
+        }
+
+        private static MethodBase TargetMethod() => ReflectionCache.ZDOManCreateSyncListMethod;
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            var original = new List<CodeInstruction>(instructions);
+            var codes = new List<CodeInstruction>(original);
+            try
+            {
+                int find = DungeonLayerFilter.FindUniqueCall(codes, ReflectionCache.ZDOManFindSectorObjectsMethod);
+                int sort = DungeonLayerFilter.FindCallByName(codes, "ServerSortSendZDOS", find + 1);
+                // Keep vanilla's later ForceSendZDO path as an explicit priority/safety override.
+                int force = DungeonLayerFilter.FindCallByName(codes, "AddForceSendZdos", sort + 1);
+                MethodInfo filter = AccessTools.Method(typeof(DungeonLayerFilter), nameof(DungeonLayerFilter.FilterServerCandidates));
+
+                if (find < 0 || sort <= find || force <= sort || filter == null ||
+                    !DungeonLayerFilter.SafeToInsertAfter(codes, find) ||
+                    !typeof(IList).IsAssignableFrom(ReflectionCache.ZDOManTempSectorObjectsField.FieldType) ||
+                    !typeof(IList).IsAssignableFrom(ReflectionCache.ZDOManTempToSyncDistantField.FieldType))
+                    return Skip(original, "CreateSyncList anchors changed");
+
+                codes.InsertRange(find + 1, new[]
+                {
+                    new CodeInstruction(OpCodes.Ldarg_1),
+                    new CodeInstruction(OpCodes.Ldarg_0),
+                    new CodeInstruction(OpCodes.Ldfld, ReflectionCache.ZDOManTempSectorObjectsField),
+                    new CodeInstruction(OpCodes.Ldarg_0),
+                    new CodeInstruction(OpCodes.Ldfld, ReflectionCache.ZDOManTempToSyncDistantField),
+                    new CodeInstruction(OpCodes.Call, filter)
+                });
+                DungeonLayerFilter.MarkServerPatch(true);
+                return codes;
+            }
+            catch (Exception ex)
+            {
+                return Skip(original, ex.Message);
+            }
+        }
+
+        private static IEnumerable<CodeInstruction> Skip(List<CodeInstruction> original, string reason)
+        {
+            DungeonLayerFilter.MarkServerPatch(false);
+            Plugin.Log?.LogWarning($"Skipped dungeon server-layer patch: {reason}.");
+            return original;
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class DungeonLayerCreateDestroyObjectsPatch
+    {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            DungeonLayerFilter.MarkClientPatch(false);
+            MethodBase target = TargetMethod();
+            return DungeonLayerFilter.IsSupportedTarget(target) &&
+                   ReflectionCache.PlayerLocalPlayerField != null &&
+                   ReflectionCache.ZNetSceneTempCurrentObjectsField != null &&
+                   ReflectionCache.ZNetSceneTempCurrentDistantObjectsField != null;
+        }
+
+        private static MethodBase TargetMethod() => ReflectionCache.ZNetSceneCreateDestroyObjectsMethod;
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            var original = new List<CodeInstruction>(instructions);
+            var codes = new List<CodeInstruction>(original);
+            try
+            {
+                int find = DungeonLayerFilter.FindUniqueCall(codes, ReflectionCache.ZDOManFindSectorObjectsMethod);
+                int create = DungeonLayerFilter.FindCallByName(codes, "CreateObjects", find + 1);
+                int remove = DungeonLayerFilter.FindCallByName(codes, "RemoveObjects", create + 1);
+                MethodInfo filter = AccessTools.Method(typeof(DungeonLayerFilter), nameof(DungeonLayerFilter.FilterClientCandidates));
+
+                if (find < 0 || create <= find || remove <= create || filter == null ||
+                    !DungeonLayerFilter.SafeToInsertAfter(codes, find) ||
+                    !typeof(IList).IsAssignableFrom(ReflectionCache.ZNetSceneTempCurrentObjectsField.FieldType) ||
+                    !typeof(IList).IsAssignableFrom(ReflectionCache.ZNetSceneTempCurrentDistantObjectsField.FieldType))
+                    return Skip(original, "CreateDestroyObjects anchors changed");
+
+                codes.InsertRange(find + 1, new[]
+                {
+                    new CodeInstruction(OpCodes.Ldarg_0),
+                    new CodeInstruction(OpCodes.Ldfld, ReflectionCache.ZNetSceneTempCurrentObjectsField),
+                    new CodeInstruction(OpCodes.Ldarg_0),
+                    new CodeInstruction(OpCodes.Ldfld, ReflectionCache.ZNetSceneTempCurrentDistantObjectsField),
+                    new CodeInstruction(OpCodes.Call, filter)
+                });
+                DungeonLayerFilter.MarkClientPatch(true);
+                return codes;
+            }
+            catch (Exception ex)
+            {
+                return Skip(original, ex.Message);
+            }
+        }
+
+        private static IEnumerable<CodeInstruction> Skip(List<CodeInstruction> original, string reason)
+        {
+            DungeonLayerFilter.MarkClientPatch(false);
+            Plugin.Log?.LogWarning($"Skipped dungeon client-layer patch: {reason}.");
+            return original;
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class DungeonLayerIsAreaReadyPatch
+    {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            DungeonLayerFilter.MarkAreaReadyPatch(false);
+            return DungeonLayerFilter.IsSupportedTarget(TargetMethod()) && ReflectionCache.ZNetSceneTempCurrentObjectsField != null;
+        }
+
+        private static MethodBase TargetMethod() => ReflectionCache.ZNetSceneIsAreaReadyMethod;
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            var original = new List<CodeInstruction>(instructions);
+            var codes = new List<CodeInstruction>(original);
+            try
+            {
+                int find = DungeonLayerFilter.FindUniqueCall(codes, ReflectionCache.ZDOManFindSectorObjectsMethod);
+                int enumerate = DungeonLayerFilter.FindCallByName(codes, "GetEnumerator", find + 1);
+                MethodInfo filter = AccessTools.Method(typeof(DungeonLayerFilter), nameof(DungeonLayerFilter.FilterAreaReadyCandidates));
+
+                if (find < 0 || enumerate <= find || filter == null || !DungeonLayerFilter.SafeToInsertAfter(codes, find) ||
+                    !typeof(IList).IsAssignableFrom(ReflectionCache.ZNetSceneTempCurrentObjectsField.FieldType))
+                    return Skip(original, "IsAreaReady anchors changed");
+
+                codes.InsertRange(find + 1, new[]
+                {
+                    new CodeInstruction(OpCodes.Ldarg_1),
+                    new CodeInstruction(OpCodes.Ldarg_0),
+                    new CodeInstruction(OpCodes.Ldfld, ReflectionCache.ZNetSceneTempCurrentObjectsField),
+                    new CodeInstruction(OpCodes.Call, filter)
+                });
+                DungeonLayerFilter.MarkAreaReadyPatch(true);
+                return codes;
+            }
+            catch (Exception ex)
+            {
+                return Skip(original, ex.Message);
+            }
+        }
+
+        private static IEnumerable<CodeInstruction> Skip(List<CodeInstruction> original, string reason)
+        {
+            DungeonLayerFilter.MarkAreaReadyPatch(false);
+            Plugin.Log?.LogWarning($"Skipped dungeon area-ready patch: {reason}.");
+            return original;
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class DungeonLayerReleaseNearbyZdosPatch
+    {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            DungeonLayerFilter.MarkOwnershipPatch(false);
+            MethodBase target = TargetMethod();
+            MethodBody body = target?.GetMethodBody();
+            return DungeonLayerFilter.IsSupportedTarget(target) &&
+                   ReflectionCache.ZNetSceneInActiveAreaMethod != null &&
+                   body != null && body.LocalVariables.Count > 3 &&
+                   body.LocalVariables[3].LocalType == ReflectionCache.ZDOType;
+        }
+
+        private static MethodBase TargetMethod() => ReflectionCache.ZDOManReleaseNearbyZdosMethod;
+
+        private static void Prefix(object __instance, ref Vector3 __0, long __1)
+        {
+            DungeonLayerFilter.RefreshOwnershipReferencePosition(__instance, ref __0, __1);
+        }
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+        {
+            var original = new List<CodeInstruction>(instructions);
+            var codes = new List<CodeInstruction>(original);
+            try
+            {
+                var calls = new List<int>(2);
+                for (int i = 0; i < codes.Count; i++)
+                {
+                    if (DungeonLayerFilter.Calls(codes[i], ReflectionCache.ZNetSceneInActiveAreaMethod))
+                        calls.Add(i);
+                }
+
+                MethodInfo sameLayer = AccessTools.Method(typeof(DungeonLayerFilter), nameof(DungeonLayerFilter.IsSameOwnershipLayer));
+                if (calls.Count != 2 || sameLayer == null ||
+                    !DungeonLayerFilter.SafeToInsertAfter(codes, calls[0]) ||
+                    !DungeonLayerFilter.SafeToInsertAfter(codes, calls[1]) ||
+                    !IsBrtrue(codes[calls[0] + 1].opcode) ||
+                    !IsBrfalse(codes[calls[1] + 1].opcode))
+                    return Skip(original, "ReleaseNearbyZDOS anchors changed");
+
+                for (int i = calls.Count - 1; i >= 0; i--)
+                {
+                    codes.InsertRange(calls[i] + 1, new[]
+                    {
+                        new CodeInstruction(OpCodes.Ldloc_3),
+                        new CodeInstruction(OpCodes.Ldarg_1),
+                        new CodeInstruction(OpCodes.Ldarg_2),
+                        new CodeInstruction(OpCodes.Call, sameLayer),
+                        new CodeInstruction(OpCodes.And)
+                    });
+                }
+
+                DungeonLayerFilter.MarkOwnershipPatch(true);
+                return codes;
+            }
+            catch (Exception ex)
+            {
+                return Skip(original, ex.Message);
+            }
+        }
+
+        private static bool IsBrtrue(OpCode opcode) => opcode == OpCodes.Brtrue || opcode == OpCodes.Brtrue_S;
+        private static bool IsBrfalse(OpCode opcode) => opcode == OpCodes.Brfalse || opcode == OpCodes.Brfalse_S;
+
+        private static IEnumerable<CodeInstruction> Skip(List<CodeInstruction> original, string reason)
+        {
+            DungeonLayerFilter.MarkOwnershipPatch(false);
+            Plugin.Log?.LogWarning($"Skipped dungeon ownership-layer patch: {reason}.");
+            return original;
+        }
+    }
+
+    [HarmonyPatch]
+    internal static class DungeonLayerPrefabPolicyPatch
+    {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            bool ready = DungeonLayerFilter.IsSupportedTarget(TargetMethod()) &&
+                         ReflectionCache.ZNetSceneInstanceField != null &&
+                         ReflectionCache.ZNetSceneNamedPrefabsField != null &&
+                         ReflectionCache.TeleportType != null &&
+                         ReflectionCache.DungeonGeneratorType != null;
+            DungeonLayerFilter.MarkPrefabPatch(ready);
+            return ready;
+        }
+
+        private static MethodBase TargetMethod() => ReflectionCache.ZoneSystemStartMethod;
+
+        private static void Postfix()
+        {
+            DungeonLayerFilter.RefreshPrefabPolicies();
+        }
+    }
+}

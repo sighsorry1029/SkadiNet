@@ -1,12 +1,13 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Reflection;
-using HarmonyLib;
 
 namespace SkadiNet
 {
     internal static partial class ReflectionCache
     {
+        internal static readonly Guid VerifiedValheimMvid = new Guid("c366779d-f99d-449d-a9e1-6b4e0a4d1800");
+
         private static readonly Dictionary<Type, Dictionary<string, FieldInfo>> FieldCache = new Dictionary<Type, Dictionary<string, FieldInfo>>();
         private static readonly Dictionary<Type, KeyValueEntryAccessors> KeyValueAccessorsByType = new Dictionary<Type, KeyValueEntryAccessors>();
 
@@ -17,23 +18,10 @@ namespace SkadiNet
 
             InitializeNetReflection();
             InitializeZdoReflection();
-            InitializeRpcReflection();
             InitializeGameplayReflection();
             NetReflection.Initialize();
             ZdoReflection.Initialize();
-            RpcReflection.Initialize();
             ZPackageTools.Initialize();
-            LogCapabilitySummary();
-        }
-
-        private static FieldInfo FieldByQualifiedName(string typeAndField)
-        {
-            if (string.IsNullOrEmpty(typeAndField)) return null;
-            int split = typeAndField.LastIndexOf(':');
-            if (split <= 0 || split >= typeAndField.Length - 1) return null;
-
-            Type type = AccessTools.TypeByName(typeAndField.Substring(0, split));
-            return SilentField(type, typeAndField.Substring(split + 1));
         }
 
         internal static FieldInfo SilentField(Type type, string name)

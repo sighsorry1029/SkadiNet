@@ -10,267 +10,94 @@ namespace SkadiNet
     [HarmonyPatch]
     internal static class ZDOManSendSchedulerPatch
     {
-        private const double SummaryIntervalSeconds = 10.0;
+        private static bool _schedulerFailureLogged;
 
-        private sealed class LaggingPeerSkipState
+        [HarmonyPrepare]
+        private static bool Prepare()
         {
-            public double FirstSkipTime;
-            public double LastBackfillTime;
+            return TargetMethod() != null;
         }
-
-        private static readonly Dictionary<long, LaggingPeerSkipState> LaggingPeerSkips = new Dictionary<long, LaggingPeerSkipState>();
-        private static double _nextSummaryTime;
-        private static int _summaryPasses;
-        private static int _summaryAttempted;
-        private static int _summarySent;
-        private static int _summarySkipped;
-        private static int _summaryBackfills;
-        private static double _summaryElapsedSeconds;
-        private static double _summaryMaxPassSeconds;
-        private static double _summaryMaxPeerSeconds;
-        private static long _summaryMaxPeerUid;
-        private static int _summaryMaxQueueBefore;
-        private static int _summaryMaxQueueAfter;
-        private static int _lastPeerCount;
-        private static int _lastPressuredPeers;
-        private static int _lastMaxQueue;
-        private static float _lastInterval;
 
         private static MethodBase TargetMethod()
         {
-            return AccessTools.Method(ReflectionCache.ZDOManType ?? AccessTools.TypeByName("ZDOMan"), "SendZDOToPeers2", new[] { typeof(float) });
-        }
-
-        internal static void ClearPeer(long uid)
-        {
-            if (uid == 0) return;
-            LaggingPeerSkips.Remove(uid);
+            Type zdoMan = ReflectionCache.ZDOManType ?? AccessTools.TypeByName("ZDOMan");
+            return zdoMan == null ? null : AccessTools.Method(zdoMan, "SendZDOToPeers2", new[] { typeof(float) });
         }
 
         private static bool Prefix(object __instance, float __0)
         {
             if (!EffectiveConfig.SchedulerEnabled) return true;
             if (!NetReflection.IsServer()) return true;
-            if (__instance == null || ZdoReflection.SendZDOsMethod == null || ReflectionCache.ZDOManPeersField == null) return true;
+
+            MethodInfo sendZdos = ReflectionCache.SendZDOsMethod;
+            FieldInfo peersField = ReflectionCache.ZDOManPeersField;
+            FieldInfo timerField = ReflectionCache.ZDOManSendTimerField;
+            FieldInfo cursorField = ReflectionCache.ZDOManNextSendPeerField;
+            if (__instance == null ||
+                sendZdos == null ||
+                peersField == null ||
+                timerField?.FieldType != typeof(float) ||
+                cursorField?.FieldType != typeof(int))
+                return true;
 
             try
             {
-                float dt = __0;
-                float timer = 0f;
-                if (ReflectionCache.ZDOManSendTimerField != null)
-                    timer = (float)ReflectionCache.ZDOManSendTimerField.GetValue(__instance);
+                IList peers = peersField.GetValue(__instance) as IList;
+                if (peers == null || peers.Count == 0) return true;
 
-                timer += dt;
-                float interval = ComputeAdaptiveInterval(__instance);
-                _lastInterval = interval;
+                float timer = (float)timerField.GetValue(__instance);
+                int next = (int)cursorField.GetValue(__instance);
+
+                timer += __0;
+                float interval = EffectiveConfig.SendInterval;
                 if (timer < interval)
                 {
-                    ReflectionCache.ZDOManSendTimerField?.SetValue(__instance, timer);
+                    timerField.SetValue(__instance, timer);
                     return false;
                 }
 
-                ReflectionCache.ZDOManSendTimerField?.SetValue(__instance, 0f);
-                SendToPeerBatch(__instance);
+                timerField.SetValue(__instance, 0f);
+                int nextCursor = SendToPeerBatch(__instance, sendZdos, peers, next);
+                cursorField.SetValue(__instance, nextCursor);
                 return false;
             }
             catch (Exception ex)
             {
-                Plugin.Log.LogWarning($"Adaptive scheduler failed; falling back to vanilla for this tick: {ex.Message}");
+                if (!_schedulerFailureLogged)
+                {
+                    _schedulerFailureLogged = true;
+                    Plugin.Log.LogWarning($"Adaptive scheduler failed; falling back to vanilla for this tick: {ex.Message}");
+                }
                 return true;
             }
         }
 
-        private static float ComputeAdaptiveInterval(object zdoMan)
+        private static int SendToPeerBatch(object zdoMan, MethodInfo sendZdos, IList peers, int next)
         {
-            int peerCount = 0;
-            int pressured = 0;
-            int maxQueue = 0;
-            foreach (object peer in ZdoReflection.EnumeratePeers(zdoMan))
-            {
-                peerCount++;
-                int queue = NetReflection.GetSendQueueSizeForPeer(peer);
-                if (queue > EffectiveConfig.PeerQueueSoftLimitBytes) pressured++;
-                if (queue > maxQueue) maxQueue = queue;
-            }
-
-            float baseInterval = EffectiveConfig.SendInterval;
-            _lastPeerCount = peerCount;
-            _lastPressuredPeers = pressured;
-            _lastMaxQueue = maxQueue;
-            if (peerCount == 0) return baseInterval;
-
-            float pressureRatio = pressured / (float)Math.Max(1, peerCount);
-            if (pressureRatio > 0.5f) return Math.Min(EffectiveConfig.MaxSendInterval, baseInterval * 1.5f);
-            if (pressureRatio < 0.1f && peerCount > 4) return Math.Max(EffectiveConfig.MinSendInterval, baseInterval * 0.75f);
-            return baseInterval;
-        }
-
-        private static void SendToPeerBatch(object zdoMan)
-        {
-            IList peers = ReflectionCache.ZDOManPeersField.GetValue(zdoMan) as IList;
-            if (peers == null || peers.Count == 0) return;
-
-            int next = 0;
-            if (ReflectionCache.ZDOManNextSendPeerField != null)
-            {
-                try { next = (int)ReflectionCache.ZDOManNextSendPeerField.GetValue(zdoMan); }
-                catch { next = 0; }
-            }
             if (next < 0 || next >= peers.Count) next = 0;
 
             int batch = ComputePeerBatchSize(peers.Count);
+            int visited = 0;
             int attempted = 0;
-            int sent = 0;
-            int skipped = 0;
-            int backfilled = 0;
-            double started = UnityEngine.Time.realtimeSinceStartupAsDouble;
-            double maxPeerSeconds = 0;
-            long maxPeerUid = 0;
-            int maxQueueBefore = 0;
-            int maxQueueAfter = 0;
 
-            while (attempted < peers.Count && sent < batch)
+            while (visited < peers.Count && attempted < batch)
             {
                 if (next >= peers.Count) next = 0;
                 object peer = peers[next];
                 next++;
+                visited++;
+
+                bool pressurePaused = TransportBackpressure.ShouldPauseZdo(
+                    peer,
+                    UnityEngine.Time.realtimeSinceStartupAsDouble,
+                    out _);
+                if (pressurePaused) continue;
                 attempted++;
 
-                int queue = NetReflection.GetSendQueueSizeForPeer(peer);
-                if (ShouldSkipLaggingPeer(peer, queue, out bool wasBackfill))
-                {
-                    skipped++;
-                    continue;
-                }
-
-                if (wasBackfill)
-                    backfilled++;
-
-                PeerQualityMeter.GetByPeer(peer); // ensure uid/rpc map exists
-                NetReflection.TryGetPeerUid(peer, out long uid);
-                double peerStarted = UnityEngine.Time.realtimeSinceStartupAsDouble;
-                ZdoReflection.SendZDOsMethod.Invoke(zdoMan, new[] { peer, (object)false });
-                sent++;
-                double peerSeconds = UnityEngine.Time.realtimeSinceStartupAsDouble - peerStarted;
-                int queueAfter = NetReflection.GetSendQueueSizeForPeer(peer);
-                if (peerSeconds > maxPeerSeconds)
-                {
-                    maxPeerSeconds = peerSeconds;
-                    maxPeerUid = uid;
-                    maxQueueBefore = queue;
-                    maxQueueAfter = queueAfter;
-                }
+                sendZdos.Invoke(zdoMan, new[] { peer, (object)false });
             }
 
-            if (ReflectionCache.ZDOManNextSendPeerField != null)
-            {
-                try { ReflectionCache.ZDOManNextSendPeerField.SetValue(zdoMan, next % Math.Max(1, peers.Count)); }
-                catch { }
-            }
-
-            double elapsed = UnityEngine.Time.realtimeSinceStartupAsDouble - started;
-            if (ModConfig.DebugLogging.Value)
-                RecordSchedulerDiagnostics(peers.Count, batch, attempted, sent, skipped, backfilled, elapsed, maxPeerSeconds, maxPeerUid, maxQueueBefore, maxQueueAfter);
-        }
-
-        private static bool ShouldSkipLaggingPeer(object peer, int queue, out bool wasBackfill)
-        {
-            wasBackfill = false;
-            if (queue <= EffectiveConfig.PeerQueueHardLimitBytes)
-            {
-                if (NetReflection.TryGetPeerUid(peer, out long healthyUid))
-                    LaggingPeerSkips.Remove(healthyUid);
-                return false;
-            }
-
-            if (!NetReflection.TryGetPeerUid(peer, out long uid) || uid == 0)
-                return true;
-
-            double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
-            float maxSkipSeconds = Math.Max(0.1f, EffectiveConfig.LaggingPeerMaxSkipSeconds);
-            if (!LaggingPeerSkips.TryGetValue(uid, out LaggingPeerSkipState state))
-            {
-                state = new LaggingPeerSkipState { FirstSkipTime = now };
-                LaggingPeerSkips[uid] = state;
-                return true;
-            }
-
-            if (now - state.FirstSkipTime >= maxSkipSeconds && now - state.LastBackfillTime >= maxSkipSeconds)
-            {
-                state.FirstSkipTime = now;
-                state.LastBackfillTime = now;
-                if (ModConfig.DebugLogging.Value)
-                    Plugin.Log.LogDebug($"ZDO scheduler backfill for lagging peer={uid}, queue={queue}");
-                wasBackfill = true;
-                return false;
-            }
-
-            return true;
-        }
-
-        private static void RecordSchedulerDiagnostics(
-            int peers,
-            int batch,
-            int attempted,
-            int sent,
-            int skipped,
-            int backfilled,
-            double elapsed,
-            double maxPeerSeconds,
-            long maxPeerUid,
-            int maxQueueBefore,
-            int maxQueueAfter)
-        {
-            _summaryPasses++;
-            _summaryAttempted += attempted;
-            _summarySent += sent;
-            _summarySkipped += skipped;
-            _summaryBackfills += backfilled;
-            _summaryElapsedSeconds += elapsed;
-            if (elapsed > _summaryMaxPassSeconds) _summaryMaxPassSeconds = elapsed;
-            if (maxPeerSeconds > _summaryMaxPeerSeconds)
-            {
-                _summaryMaxPeerSeconds = maxPeerSeconds;
-                _summaryMaxPeerUid = maxPeerUid;
-                _summaryMaxQueueBefore = maxQueueBefore;
-                _summaryMaxQueueAfter = maxQueueAfter;
-            }
-
-            double slowThreshold = 0.008;
-            if (elapsed >= slowThreshold)
-            {
-                Plugin.Log.LogInfo(
-                    $"ZDO scheduler slow pass: elapsed={elapsed * 1000.0:F2}ms " +
-                    $"peers={peers} batch={batch} attempted={attempted} sent={sent} skipped={skipped} backfills={backfilled} " +
-                    $"maxPeer={maxPeerUid} maxPeerMs={maxPeerSeconds * 1000.0:F2} queue={maxQueueBefore}->{maxQueueAfter} " +
-                    $"pressure={_lastPressuredPeers}/{_lastPeerCount} maxQueue={_lastMaxQueue} interval={_lastInterval:F3}s");
-            }
-
-            double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
-            if (now < _nextSummaryTime) return;
-            _nextSummaryTime = now + SummaryIntervalSeconds;
-
-            if (_summaryPasses > 0)
-            {
-                Plugin.Log.LogInfo(
-                    $"ZDO scheduler summary {SummaryIntervalSeconds:F0}s: passes={_summaryPasses} attempted={_summaryAttempted} sent={_summarySent} " +
-                    $"skipped={_summarySkipped} backfills={_summaryBackfills} " +
-                    $"avgPassMs={(_summaryElapsedSeconds / Math.Max(1, _summaryPasses)) * 1000.0:F2} maxPassMs={_summaryMaxPassSeconds * 1000.0:F2} " +
-                    $"maxPeer={_summaryMaxPeerUid} maxPeerMs={_summaryMaxPeerSeconds * 1000.0:F2} queue={_summaryMaxQueueBefore}->{_summaryMaxQueueAfter} " +
-                    $"lastPressure={_lastPressuredPeers}/{_lastPeerCount} lastMaxQueue={_lastMaxQueue}");
-            }
-
-            _summaryPasses = 0;
-            _summaryAttempted = 0;
-            _summarySent = 0;
-            _summarySkipped = 0;
-            _summaryBackfills = 0;
-            _summaryElapsedSeconds = 0;
-            _summaryMaxPassSeconds = 0;
-            _summaryMaxPeerSeconds = 0;
-            _summaryMaxPeerUid = 0;
-            _summaryMaxQueueBefore = 0;
-            _summaryMaxQueueAfter = 0;
+            return next % peers.Count;
         }
 
         private static int ComputePeerBatchSize(int peerCount)
@@ -287,15 +114,15 @@ namespace SkadiNet
     [HarmonyPatch]
     internal static class ZDOManSendZDOsQueueLimitTranspiler
     {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            return ReflectionCache.SendZDOsMethod != null;
+        }
+
         private static MethodBase TargetMethod()
         {
-            Type zdoMan = ReflectionCache.ZDOManType ?? AccessTools.TypeByName("ZDOMan");
-            if (zdoMan == null) return null;
-            foreach (MethodBase method in zdoMan.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
-            {
-                if (method.Name == "SendZDOs" && method.GetParameters().Length == 2) return method;
-            }
-            return null;
+            return ReflectionCache.SendZDOsMethod;
         }
 
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
@@ -310,32 +137,24 @@ namespace SkadiNet
                 return codes;
             }
 
-            int limitReplacements = 0;
-            int minPackageReplacements = 0;
-            for (int index = 0; index < codes.Count; index++)
+            var patched = new List<CodeInstruction>(codes.Count + limitMatches);
+            foreach (CodeInstruction code in codes)
             {
-                CodeInstruction code = codes[index];
-                if (code.opcode == OpCodes.Ldc_I4 && code.operand is int i)
+                if (code.opcode == OpCodes.Ldc_I4 && code.operand is int i && i == 10240)
                 {
-                    if (i == 10240)
-                    {
-                        codes[index] = Replacement(code, nameof(ZdoQueueLimit));
-                        limitReplacements++;
-                        continue;
-                    }
-                    if (i == 2048)
-                    {
-                        codes[index] = Replacement(code, nameof(ZdoQueueMinPackage));
-                        minPackageReplacements++;
-                        continue;
-                    }
+                    var loadPeer = new CodeInstruction(OpCodes.Ldarg_1);
+                    loadPeer.labels.AddRange(code.labels);
+                    loadPeer.blocks.AddRange(code.blocks);
+                    patched.Add(loadPeer);
+                    patched.Add(new CodeInstruction(
+                        OpCodes.Call,
+                        AccessTools.Method(typeof(TransportBackpressure), nameof(TransportBackpressure.GetZdoQueueLimit))));
+                    continue;
                 }
+                patched.Add(code);
             }
 
-            if (limitReplacements > 1)
-                Plugin.Log?.LogDebug($"Patched SendZDOs queue-limit transpiler: replaced {limitReplacements} queue-limit constants and {minPackageReplacements} min-package constant.");
-
-            return codes;
+            return patched;
         }
 
         private static int CountIntConstant(IEnumerable<CodeInstruction> codes, int value)
@@ -349,15 +168,5 @@ namespace SkadiNet
             return count;
         }
 
-        private static CodeInstruction Replacement(CodeInstruction original, string propertyName)
-        {
-            var replacement = new CodeInstruction(OpCodes.Call, AccessTools.PropertyGetter(typeof(ZDOManSendZDOsQueueLimitTranspiler), propertyName));
-            replacement.labels.AddRange(original.labels);
-            replacement.blocks.AddRange(original.blocks);
-            return replacement;
-        }
-
-        public static int ZdoQueueLimit => EffectiveConfig.SchedulerEnabled ? Math.Max(4096, EffectiveConfig.ZdoQueueLimitBytes) : 10240;
-        public static int ZdoQueueMinPackage => EffectiveConfig.SchedulerEnabled ? Math.Max(512, EffectiveConfig.ZdoQueueMinPackageBytes) : 2048;
     }
 }

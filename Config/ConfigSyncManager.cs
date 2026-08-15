@@ -1,6 +1,4 @@
 ﻿using System;
-using System.Linq;
-using System.Reflection;
 using BepInEx.Configuration;
 using ServerSync;
 
@@ -14,9 +12,7 @@ namespace SkadiNet
 
     internal static class ConfigSyncManager
     {
-        private static MethodInfo _addConfigEntryMethod;
-
-        internal static ConfigSync Sync { get; private set; }
+        private static ConfigSync Sync { get; set; }
         internal static ConfigEntry<bool> LockServerConfig { get; private set; }
 
         internal static void Initialize(ConfigFile config)
@@ -50,7 +46,9 @@ namespace SkadiNet
             );
 
             ConfigEntry<T> entry = config.Bind(group, name, value, extendedDescription);
-            Register(entry, scope == ConfigSyncScope.ServerSynced);
+            SyncedConfigEntry<T> synced = Sync?.AddConfigEntry(entry);
+            if (synced != null)
+                synced.SynchronizedConfig = scope == ConfigSyncScope.ServerSynced;
             return entry;
         }
 
@@ -67,26 +65,5 @@ namespace SkadiNet
             }
         }
 
-        private static void Register(ConfigEntryBase entry, bool synchronized)
-        {
-            if (Sync == null || entry == null) return;
-            if (LockServerConfig != null && Equals(entry.Definition, LockServerConfig.Definition)) return;
-
-            MethodInfo addMethod = GetAddConfigEntryMethod().MakeGenericMethod(entry.SettingType);
-            object synced = addMethod.Invoke(Sync, new object[] { entry });
-            if (synced is OwnConfigEntryBase ownEntry)
-                ownEntry.SynchronizedConfig = synchronized;
-        }
-
-        private static MethodInfo GetAddConfigEntryMethod()
-        {
-            if (_addConfigEntryMethod != null) return _addConfigEntryMethod;
-
-            _addConfigEntryMethod = typeof(ConfigSync)
-                .GetMethods(BindingFlags.Public | BindingFlags.Instance)
-                .First(method => method.Name == nameof(ConfigSync.AddConfigEntry) && method.IsGenericMethodDefinition);
-
-            return _addConfigEntryMethod;
-        }
     }
 }

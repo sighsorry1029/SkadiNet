@@ -8,8 +8,6 @@ namespace SkadiNet
 {
     internal sealed class PeerQualityState
     {
-        public object Rpc;
-        public long Uid;
         public readonly Queue<float> Samples = new Queue<float>();
         public float LastPingMs;
         public float PingEmaMs;
@@ -24,7 +22,6 @@ namespace SkadiNet
     internal static class PeerQualityMeter
     {
         private static readonly Dictionary<object, PeerQualityState> ByRpc = new Dictionary<object, PeerQualityState>();
-        private static readonly Dictionary<long, PeerQualityState> ByUid = new Dictionary<long, PeerQualityState>();
         private static readonly Dictionary<Type, Func<object, int>> SocketPingReaders = new Dictionary<Type, Func<object, int>>();
         private static readonly object Lock = new object();
         private static Func<object, float> _zrpcPingGetter;
@@ -34,7 +31,6 @@ namespace SkadiNet
             lock (Lock)
             {
                 ByRpc.Clear();
-                ByUid.Clear();
                 SocketPingReaders.Clear();
             }
 
@@ -43,104 +39,55 @@ namespace SkadiNet
                     ReflectionCache.SilentField(ReflectionCache.ZRpcType, "m_ping"));
         }
 
-        internal static PeerQualityState GetOrCreateByRpc(object rpc, long uid = 0)
+        internal static PeerQualityState GetOrCreateByRpc(object rpc)
         {
             if (rpc == null) return null;
             lock (Lock)
             {
                 if (!ByRpc.TryGetValue(rpc, out PeerQualityState state))
                 {
-                    state = new PeerQualityState { Rpc = rpc, Uid = uid, PingEmaMs = 999f, ConnectionQualityMs = 999f };
+                    state = new PeerQualityState { PingEmaMs = 999f, ConnectionQualityMs = 999f };
                     ByRpc[rpc] = state;
-                }
-                else if (state.Rpc == null)
-                {
-                    state.Rpc = rpc;
-                }
-
-                if (uid != 0)
-                {
-                    state.Uid = uid;
-                    ByUid[uid] = state;
                 }
                 return state;
             }
         }
 
-        internal static void ClearPeer(object peerOrRpc, long uid)
+        internal static void ClearPeer(object peerOrRpc)
         {
             object rpc = NetReflection.GetPeerRpc(peerOrRpc);
             if (rpc == null && peerOrRpc != null && ReflectionCache.ZRpcType != null && ReflectionCache.ZRpcType.IsInstanceOfType(peerOrRpc))
                 rpc = peerOrRpc;
+            if (rpc == null) return;
 
             lock (Lock)
             {
-                PeerQualityState state = null;
-                if (uid != 0) ByUid.TryGetValue(uid, out state);
-                if (state == null && rpc != null) ByRpc.TryGetValue(rpc, out state);
-
-                if (uid != 0) ByUid.Remove(uid);
-                if (rpc != null) ByRpc.Remove(rpc);
-
-                if (state == null) return;
-
-                if (state.Uid != 0) ByUid.Remove(state.Uid);
-                if (state.Rpc != null) ByRpc.Remove(state.Rpc);
-
-                RemoveState(ByRpc, state);
-                RemoveState(ByUid, state);
-            }
-        }
-
-        private static void RemoveState<TKey>(Dictionary<TKey, PeerQualityState> map, PeerQualityState state)
-        {
-            if (state == null || map.Count == 0) return;
-
-            var remove = new List<TKey>();
-            foreach (KeyValuePair<TKey, PeerQualityState> pair in map)
-            {
-                if (ReferenceEquals(pair.Value, state))
-                    remove.Add(pair.Key);
-            }
-
-            foreach (TKey key in remove)
-                map.Remove(key);
-        }
-
-        internal static PeerQualityState GetByUid(long uid)
-        {
-            lock (Lock)
-            {
-                ByUid.TryGetValue(uid, out PeerQualityState state);
-                return state;
+                ByRpc.Remove(rpc);
             }
         }
 
         internal static PeerQualityState GetByPeer(object zdoPeer)
         {
             object rpc = NetReflection.GetPeerRpc(zdoPeer);
-            NetReflection.TryGetPeerUid(zdoPeer, out long uid);
-            return GetOrCreateByRpc(rpc, uid);
+            return GetOrCreateByRpc(rpc);
         }
 
         internal static void UpdateFromRpc(object rpc)
         {
-            UpdateFromRpcCore(rpc, 0);
+            UpdateFromRpcCore(rpc);
         }
 
-        private static PeerQualityState UpdateFromRpcCore(object rpc, long uid)
+        private static PeerQualityState UpdateFromRpcCore(object rpc)
         {
             if (!EffectiveConfig.PeerQualityEnabled || rpc == null) return null;
 
             float pingMs = TryReadPingMs(rpc);
-            if (pingMs <= 0f || float.IsNaN(pingMs) || float.IsInfinity(pingMs)) return GetOrCreateByRpc(rpc, uid);
+            if (pingMs <= 0f || float.IsNaN(pingMs) || float.IsInfinity(pingMs)) return GetOrCreateByRpc(rpc);
 
-            if (uid == 0)
-                NetReflection.TryGetUidFromPeerObject(rpc, out uid);
-            PeerQualityState state = GetOrCreateByRpc(rpc, uid);
+            PeerQualityState state = GetOrCreateByRpc(rpc);
             if (state == null) return null;
 
-            double now = UnityEngine.Time.realtimeSinceStartup;
+            double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
             lock (Lock)
             {
                 double dt = state.LastUpdateTime > 0 ? Math.Max(0.001, now - state.LastUpdateTime) : 0.05;
@@ -299,9 +246,16 @@ namespace SkadiNet
     [HarmonyPatch]
     internal static class ZRpcReceivePingPatch
     {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            return TargetMethod() != null;
+        }
+
         private static System.Reflection.MethodBase TargetMethod()
         {
-            return AccessTools.Method(ReflectionCache.ZRpcType ?? AccessTools.TypeByName("ZRpc"), "ReceivePing");
+            Type rpc = ReflectionCache.ZRpcType ?? AccessTools.TypeByName("ZRpc");
+            return rpc == null ? null : AccessTools.Method(rpc, "ReceivePing");
         }
 
         private static void Postfix(object __instance)

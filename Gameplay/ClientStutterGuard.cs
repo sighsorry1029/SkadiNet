@@ -4,39 +4,27 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading;
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace SkadiNet
 {
-    internal enum ClientCriticalWindow
-    {
-        InitialSync,
-        Teleport,
-        FullSnapshotBurst,
-        Combat,
-        ShipTravel
-    }
-
     internal struct MemoryPressureSnapshot
     {
         public bool Known;
         public ulong TotalMB;
         public ulong AvailableMB;
         public int LoadPercent;
-
-        public override string ToString()
-        {
-            return Known ? $"load={LoadPercent}% available={AvailableMB}MB total={TotalMB}MB" : "unknown";
-        }
     }
 
     internal static class ClientStutterGuard
     {
-        private static readonly Dictionary<ClientCriticalWindow, double> CriticalUntil = new Dictionary<ClientCriticalWindow, double>();
         private static Plugin _plugin;
         private static Coroutine _cleanupCoroutine;
+        private static volatile int _mainThreadId;
+        private static double _criticalUntil;
         private static bool _pendingGc;
         private static double _firstPendingSince;
         private static bool _runningCleanup;
@@ -44,7 +32,8 @@ namespace SkadiNet
         internal static void Initialize(Plugin plugin)
         {
             _plugin = plugin;
-            CriticalUntil.Clear();
+            _mainThreadId = Thread.CurrentThread.ManagedThreadId;
+            _criticalUntil = 0;
             _pendingGc = false;
             _firstPendingSince = 0;
             _runningCleanup = false;
@@ -54,6 +43,7 @@ namespace SkadiNet
 
         internal static void Shutdown()
         {
+            RunPendingCleanup();
             try
             {
                 if (_cleanupCoroutine != null && _plugin != null)
@@ -62,6 +52,8 @@ namespace SkadiNet
             catch { }
             _cleanupCoroutine = null;
             _plugin = null;
+            _mainThreadId = 0;
+            _criticalUntil = 0;
         }
 
         internal static bool IsActive
@@ -88,64 +80,66 @@ namespace SkadiNet
             return false;
         }
 
-        internal static void MarkCriticalWindow(ClientCriticalWindow window, float seconds)
+        private static void ExtendCriticalWindow(float seconds)
         {
             if (!IsActive || seconds <= 0f) return;
 
             double until = Time.realtimeSinceStartupAsDouble + seconds;
-            if (!CriticalUntil.TryGetValue(window, out double old) || old < until)
-                CriticalUntil[window] = until;
+            if (until > _criticalUntil)
+                _criticalUntil = until;
         }
 
         internal static void MarkInitialSyncWindow()
         {
-            MarkCriticalWindow(ClientCriticalWindow.InitialSync, Math.Max(0.1f, EffectiveConfig.ClientStutterInitialSyncWindowSeconds));
+            ExtendCriticalWindow(Math.Max(0.1f, EffectiveConfig.ClientStutterInitialSyncWindowSeconds));
         }
 
         internal static void MarkTeleportWindow()
         {
-            MarkCriticalWindow(ClientCriticalWindow.Teleport, Math.Max(0.1f, EffectiveConfig.ClientStutterTeleportWindowSeconds));
+            ExtendCriticalWindow(Math.Max(0.1f, EffectiveConfig.ClientStutterTeleportWindowSeconds));
         }
 
         internal static void MarkFullSnapshotBurstWindow()
         {
-            MarkCriticalWindow(ClientCriticalWindow.FullSnapshotBurst, Math.Max(0.1f, EffectiveConfig.ClientStutterFullSnapshotWindowSeconds));
+            ExtendCriticalWindow(Math.Max(0.1f, EffectiveConfig.ClientStutterFullSnapshotWindowSeconds));
         }
 
         internal static void MarkCombatWindow()
         {
-            MarkCriticalWindow(ClientCriticalWindow.Combat, Math.Max(0.1f, EffectiveConfig.ClientStutterCombatWindowSeconds));
+            ExtendCriticalWindow(Math.Max(0.1f, EffectiveConfig.ClientStutterCombatWindowSeconds));
         }
 
         internal static void MarkShipTravelWindow()
         {
-            MarkCriticalWindow(ClientCriticalWindow.ShipTravel, Math.Max(0.1f, EffectiveConfig.ClientStutterShipWindowSeconds));
+            ExtendCriticalWindow(Math.Max(0.1f, EffectiveConfig.ClientStutterShipWindowSeconds));
         }
 
         internal static bool TryHandleGcCollect()
         {
-            if (!IsActive || _runningCleanup) return true;
-
-            if (ShouldDelayCleanup(out string reason))
+            if (Thread.CurrentThread.ManagedThreadId != _mainThreadId) return true;
+            if (_runningCleanup) return true;
+            if (!IsActive)
             {
-                RequestPending(reason);
+                ClearPendingCleanup();
+                return true;
+            }
+
+            if (ShouldDelayCleanup())
+            {
+                RequestPending();
                 return false;
             }
 
-            _pendingGc = false;
-            _firstPendingSince = 0;
+            ClearPendingCleanup();
             return true;
         }
 
-        private static void RequestPending(string reason)
+        private static void RequestPending()
         {
             _pendingGc = true;
             if (_firstPendingSince <= 0) _firstPendingSince = Time.realtimeSinceStartupAsDouble;
 
             EnsureCleanupScheduler();
-
-            if (ModConfig.DebugLogging.Value)
-                Plugin.Log.LogDebug($"ClientStutterGuard: deferred GarbageCollect ({reason}).");
         }
 
         private static void EnsureCleanupScheduler()
@@ -161,8 +155,7 @@ namespace SkadiNet
             while (true)
             {
                 float wait = Math.Max(0.25f, EffectiveConfig.ClientStutterIdleCleanupPollSeconds);
-                yield return new WaitForSeconds(wait);
-                if (!IsActive) continue;
+                yield return new WaitForSecondsRealtime(wait);
                 TryRunPendingCleanup();
             }
         }
@@ -170,33 +163,22 @@ namespace SkadiNet
         private static bool TryRunPendingCleanup()
         {
             if (!_pendingGc) return false;
-            if (!IsActive) return false;
             if (_runningCleanup) return false;
 
-            double now = Time.realtimeSinceStartupAsDouble;
-            bool maxDelayExceeded = _firstPendingSince > 0 && now - _firstPendingSince >= Math.Max(1f, EffectiveConfig.ClientStutterMaxDelaySeconds);
-
-            if (!maxDelayExceeded && TryGetCriticalReason(out string criticalReason))
-            {
-                if (ModConfig.DebugLogging.Value)
-                    Plugin.Log.LogDebug($"ClientStutterGuard: pending cleanup waits for {criticalReason}.");
+            if (ShouldDelayCleanup())
                 return false;
-            }
 
-            if (!maxDelayExceeded && IsMemoryPlentiful(out MemoryPressureSnapshot snapshot))
-            {
-                if (ModConfig.DebugLogging.Value)
-                    Plugin.Log.LogDebug($"ClientStutterGuard: pending cleanup waits; memory plentiful ({snapshot}).");
-                return false;
-            }
+            return RunPendingCleanup();
+        }
 
-            _pendingGc = false;
-            _firstPendingSince = 0;
+        private static bool RunPendingCleanup()
+        {
+            if (!_pendingGc || _runningCleanup) return false;
 
+            ClearPendingCleanup();
             _runningCleanup = true;
             try
             {
-                if (ModConfig.DebugLogging.Value) Plugin.Log.LogDebug("ClientStutterGuard: running coalesced GC.Collect.");
                 GC.Collect();
             }
             finally
@@ -206,68 +188,38 @@ namespace SkadiNet
             return true;
         }
 
-        private static bool ShouldDelayCleanup(out string reason)
+        private static void ClearPendingCleanup()
         {
-            reason = "safe window";
+            _pendingGc = false;
+            _firstPendingSince = 0;
+        }
+
+        private static bool ShouldDelayCleanup()
+        {
             if (!IsActive) return false;
 
             bool maxDelayExceeded = _firstPendingSince > 0 && Time.realtimeSinceStartupAsDouble - _firstPendingSince >= Math.Max(1f, EffectiveConfig.ClientStutterMaxDelaySeconds);
-            if (maxDelayExceeded)
+            if (maxDelayExceeded) return false;
+
+            if (_criticalUntil > Time.realtimeSinceStartupAsDouble)
             {
-                reason = "max delay exceeded";
-                return false;
+                return !IsMemoryPressure();
             }
 
-            if (TryGetCriticalReason(out string criticalReason))
-            {
-                if (IsMemoryPressure(out MemoryPressureSnapshot pressure))
-                {
-                    reason = $"memory pressure overrides critical window ({pressure})";
-                    return false;
-                }
-                reason = criticalReason;
-                return true;
-            }
-
-            if (IsMemoryPlentiful(out MemoryPressureSnapshot plentiful))
-            {
-                reason = $"memory plentiful ({plentiful})";
-                return true;
-            }
-
-            return false;
+            return IsMemoryPlentiful();
         }
 
-        private static bool TryGetCriticalReason(out string reason)
+        private static bool IsMemoryPlentiful()
         {
-            reason = null;
-            double now = Time.realtimeSinceStartupAsDouble;
-            double bestUntil = 0;
-            ClientCriticalWindow best = ClientCriticalWindow.InitialSync;
-            foreach (KeyValuePair<ClientCriticalWindow, double> kv in CriticalUntil)
-            {
-                if (kv.Value > now && kv.Value > bestUntil)
-                {
-                    best = kv.Key;
-                    bestUntil = kv.Value;
-                }
-            }
-            if (bestUntil <= now) return false;
-            reason = $"{best} for {(bestUntil - now):F1}s";
-            return true;
-        }
-
-        private static bool IsMemoryPlentiful(out MemoryPressureSnapshot snapshot)
-        {
-            snapshot = GetMemorySnapshot();
+            MemoryPressureSnapshot snapshot = GetMemorySnapshot();
             if (!snapshot.Known) return false;
             return snapshot.LoadPercent < Math.Max(1, EffectiveConfig.ClientStutterMemoryPressureThresholdPercent) &&
                    snapshot.AvailableMB >= (ulong)Math.Max(0, EffectiveConfig.ClientStutterMinimumFreeMemoryMB);
         }
 
-        private static bool IsMemoryPressure(out MemoryPressureSnapshot snapshot)
+        private static bool IsMemoryPressure()
         {
-            snapshot = GetMemorySnapshot();
+            MemoryPressureSnapshot snapshot = GetMemorySnapshot();
             if (!snapshot.Known) return false;
             return snapshot.LoadPercent >= Math.Max(1, EffectiveConfig.ClientStutterMemoryPressureThresholdPercent) ||
                    snapshot.AvailableMB < (ulong)Math.Max(0, EffectiveConfig.ClientStutterMinimumFreeMemoryMB);
@@ -283,6 +235,7 @@ namespace SkadiNet
         private static bool TryGetWindowsMemory(out MemoryPressureSnapshot snapshot)
         {
             snapshot = new MemoryPressureSnapshot();
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return false;
             try
             {
                 MEMORYSTATUSEX status = new MEMORYSTATUSEX();
@@ -352,13 +305,9 @@ namespace SkadiNet
     [HarmonyPatch]
     internal static class ClientStutterGuardGcCollectPatch
     {
-        private static IEnumerable<MethodBase> TargetMethods()
+        private static MethodBase TargetMethod()
         {
-            foreach (MethodInfo method in typeof(GC).GetMethods(BindingFlags.Public | BindingFlags.Static))
-            {
-                if (method.Name == nameof(GC.Collect))
-                    yield return method;
-            }
+            return AccessTools.Method(typeof(GC), nameof(GC.Collect), Type.EmptyTypes);
         }
 
         private static bool Prefix()
@@ -368,14 +317,41 @@ namespace SkadiNet
     }
 
     [HarmonyPatch]
+    internal static class ClientStutterGuardTerminalGcCollectPatch
+    {
+        private static MethodBase TargetMethod()
+        {
+            return AccessTools.Method(
+                typeof(GC),
+                nameof(GC.Collect),
+                new[] { typeof(int), typeof(GCCollectionMode), typeof(bool), typeof(bool) });
+        }
+
+        private static bool Prefix(int generation, GCCollectionMode mode)
+        {
+            // Preserve the runtime's argument validation and its exceptions.
+            if (generation < 0 || !Enum.IsDefined(typeof(GCCollectionMode), mode))
+                return true;
+            return ClientStutterGuard.TryHandleGcCollect();
+        }
+    }
+
+    [HarmonyPatch]
     internal static class ClientStutterGuardZNetConnectionPatch
     {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            return TargetMethod() != null;
+        }
+
         private static MethodBase TargetMethod()
         {
             Type znet = ReflectionCache.ZNetType ?? AccessTools.TypeByName("ZNet");
             Type peer = ReflectionCache.ZNetPeerType ?? AccessTools.TypeByName("ZNetPeer");
-            return AccessTools.Method(znet, "OnNewConnection", peer != null ? new[] { peer } : null)
-                   ?? AccessTools.Method(znet, "OnNewConnection");
+            return znet == null || peer == null
+                ? null
+                : AccessTools.Method(znet, "OnNewConnection", new[] { peer });
         }
 
         private static void Postfix()
@@ -425,10 +401,16 @@ namespace SkadiNet
     [HarmonyPatch]
     internal static class ClientStutterGuardLoadingScreenPatch
     {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            return TargetMethod() != null;
+        }
+
         private static MethodBase TargetMethod()
         {
             Type scene = AccessTools.TypeByName("ZNetScene");
-            return AccessTools.Method(scene, "InLoadingScreen");
+            return scene == null ? null : AccessTools.Method(scene, "InLoadingScreen", Type.EmptyTypes);
         }
 
         private static void Postfix(bool __result)
@@ -442,9 +424,16 @@ namespace SkadiNet
     {
         private static FieldInfo _bodyField;
 
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            return TargetMethod() != null;
+        }
+
         private static MethodBase TargetMethod()
         {
             Type ship = AccessTools.TypeByName("Ship");
+            if (ship == null) return null;
             _bodyField = ReflectionCache.SilentField(ship, "m_body");
             return AccessTools.Method(ship, "CustomFixedUpdate") ?? AccessTools.Method(ship, "FixedUpdate");
         }

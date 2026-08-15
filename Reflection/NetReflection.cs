@@ -1,6 +1,4 @@
 using System;
-using System.Collections;
-using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using UnityEngine;
@@ -10,24 +8,27 @@ namespace SkadiNet
     internal static class NetReflection
     {
         private static Func<object, object> _peerRpcGetter;
+        private static Func<object, object> _peerSocketGetter;
         private static Func<object, object> _peerUidGetter;
         private static Func<object, Vector3> _peerRefPosGetter;
+        private static Func<object, object> _peerCharacterIdGetter;
+        private static Func<object, bool> _zdoIdIsNone;
+        private static Func<object, Vector3> _znetReferencePositionGetter;
         private static Func<object, object> _rpcSocketGetter;
         private static Func<object, object> _socketSendQueueSizeGetter;
 
         internal static void Initialize()
         {
             _peerRpcGetter = ReflectionDelegateFactory.BoxedFieldGetter(ReflectionCache.PeerRpcField);
+            _peerSocketGetter = ReflectionDelegateFactory.BoxedFieldGetter(ReflectionCache.PeerSocketField);
             _peerUidGetter = ReflectionDelegateFactory.BoxedFieldGetter(ReflectionCache.PeerUidField);
             _peerRefPosGetter = ReflectionDelegateFactory.Vector3FieldGetter(ReflectionCache.PeerRefPosField);
+            _peerCharacterIdGetter = ReflectionDelegateFactory.BoxedFieldGetter(ReflectionCache.PeerCharacterIdField);
+            _zdoIdIsNone = ReflectionDelegateFactory.BooleanInstanceMethod(ReflectionCache.ZDOIDIsNoneMethod);
+            _znetReferencePositionGetter = ReflectionDelegateFactory.Vector3InstanceMethod(ReflectionCache.ZNetGetReferencePositionMethod);
             _rpcSocketGetter = ReflectionDelegateFactory.BoxedInstanceMethod(ReflectionCache.ZRpcGetSocketMethod);
             _socketSendQueueSizeGetter = ReflectionDelegateFactory.BoxedInstanceMethod(ReflectionCache.ZSteamSocketGetSendQueueSizeMethod);
         }
-
-        internal static Type ZNetType => ReflectionCache.ZNetType;
-        internal static Type ZNetPeerType => ReflectionCache.ZNetPeerType;
-        internal static Type ZRpcType => ReflectionCache.ZRpcType;
-        internal static Type ZPackageType => ReflectionCache.ZPackageType;
 
         internal static object ZNetInstance => ReflectionCache.ZNetInstanceField?.GetValue(null);
 
@@ -60,20 +61,20 @@ namespace SkadiNet
 
             try
             {
-                object value = TryGet(_peerUidGetter, peerOrRpc);
+                object netPeer = GetNetPeer(peerOrRpc);
+                object value = TryGet(_peerUidGetter, netPeer);
                 if (ReflectionCache.TryConvertToLong(value, out uid)) return true;
 
-                FieldInfo directUid = ReflectionCache.CachedField(peerOrRpc.GetType(), "m_uid");
-                value = directUid?.GetValue(peerOrRpc);
+                FieldInfo directUid = netPeer == null ? null : ReflectionCache.CachedField(netPeer.GetType(), "m_uid");
+                value = directUid?.GetValue(netPeer);
                 if (ReflectionCache.TryConvertToLong(value, out uid)) return true;
 
-                object rpc = GetPeerRpc(peerOrRpc);
-                return TryGetUidFromPeerObject(rpc, out uid);
+                return TryGetUidFromPeerObject(peerOrRpc, out uid);
             }
             catch { return false; }
         }
 
-        internal static bool TryGetUidFromPeerObject(object peerOrRpc, out long uid)
+        private static bool TryGetUidFromPeerObject(object peerOrRpc, out long uid)
         {
             uid = 0;
             if (peerOrRpc == null) return false;
@@ -91,15 +92,15 @@ namespace SkadiNet
             if (peer == null) return null;
             try
             {
-                FieldInfo directRpc = ReflectionCache.CachedField(peer.GetType(), "m_rpc");
-                object rpc = directRpc?.GetValue(peer);
+                if (ReflectionCache.ZRpcType != null && ReflectionCache.ZRpcType.IsInstanceOfType(peer))
+                    return peer;
+
+                object netPeer = GetNetPeer(peer);
+                object rpc = TryGet(_peerRpcGetter, netPeer);
                 if (rpc != null) return rpc;
 
-                object peerOrRpc = TryGet(_peerRpcGetter, peer);
-                if (peerOrRpc == null) return null;
-
-                FieldInfo rpcField = ReflectionCache.CachedField(peerOrRpc.GetType(), "m_rpc");
-                return rpcField?.GetValue(peerOrRpc) ?? peerOrRpc;
+                FieldInfo rpcField = netPeer == null ? null : ReflectionCache.CachedField(netPeer.GetType(), "m_rpc");
+                return rpcField?.GetValue(netPeer);
             }
             catch { return null; }
         }
@@ -111,61 +112,136 @@ namespace SkadiNet
             catch { return null; }
         }
 
-        internal static Vector3 GetPeerRefPos(object peer)
+        internal static bool TryGetPeerSocket(object peer, out object socket)
         {
-            if (peer == null) return Vector3.zero;
+            socket = null;
+            if (peer == null) return false;
+
             try
             {
-                if (TryGetVector3(_peerRefPosGetter, peer, out Vector3 pos)) return pos;
+                object netPeer = GetNetPeer(peer);
+                socket = TryGet(_peerSocketGetter, netPeer);
+                return socket != null;
+            }
+            catch { return false; }
+        }
 
-                FieldInfo direct = ReflectionCache.CachedField(peer.GetType(), "m_refPos");
-                if (direct?.GetValue(peer) is Vector3 p) return p;
+        internal static bool TryIsCharacterReady(object peer, out bool ready)
+        {
+            ready = false;
+            if (peer == null) return false;
 
-                FieldInfo nestedPeer = ReflectionCache.CachedField(peer.GetType(), "m_peer");
-                object nested = nestedPeer?.GetValue(peer);
-                if (nested != null && !ReferenceEquals(nested, peer))
+            try
+            {
+                object netPeer = GetNetPeer(peer);
+                object characterId = TryGet(_peerCharacterIdGetter, netPeer);
+                if (characterId == null || _zdoIdIsNone == null) return false;
+                ready = !_zdoIdIsNone(characterId);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        internal static bool TryGetPeerCharacterId(object peer, out object characterId)
+        {
+            characterId = null;
+            if (peer == null) return false;
+
+            try
+            {
+                object netPeer = GetNetPeer(peer);
+                characterId = TryGet(_peerCharacterIdGetter, netPeer);
+                return characterId != null;
+            }
+            catch { return false; }
+        }
+
+        internal static bool TryGetPeerRefPos(object peer, out Vector3 position)
+        {
+            position = Vector3.zero;
+            if (peer == null) return false;
+            try
+            {
+                object netPeer = GetNetPeer(peer);
+                if (TryGetVector3(_peerRefPosGetter, netPeer, out position)) return true;
+
+                FieldInfo direct = netPeer == null ? null : ReflectionCache.CachedField(netPeer.GetType(), "m_refPos");
+                if (direct?.GetValue(netPeer) is Vector3 reflected)
                 {
-                    FieldInfo nestedRef = ReflectionCache.CachedField(nested.GetType(), "m_refPos");
-                    if (nestedRef?.GetValue(nested) is Vector3 np) return np;
+                    position = reflected;
+                    return true;
                 }
             }
             catch { }
-            return Vector3.zero;
+            return false;
         }
 
-        internal static int GetSendQueueSizeForPeer(object zdoPeer)
+        internal static bool TryGetReferencePosition(out Vector3 position)
         {
+            position = Vector3.zero;
+            try
+            {
+                object znet = ZNetInstance;
+                if (TryGetVector3(_znetReferencePositionGetter, znet, out position)) return true;
+
+                if (znet != null && ReflectionCache.ZNetGetReferencePositionMethod?.Invoke(znet, null) is Vector3 reflected)
+                {
+                    position = reflected;
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        internal static bool TryGetSendQueueSizeForPeer(object zdoPeer, out int bytes)
+        {
+            bytes = 0;
             try
             {
                 object rpc = GetPeerRpc(zdoPeer);
-                if (rpc == null) return 0;
+                if (rpc == null) return false;
 
                 object socket = GetSocketFromRpc(rpc);
-                if (socket == null) return 0;
+                if (socket == null) return false;
 
                 object result = TryGet(_socketSendQueueSizeGetter, socket)
-                                ?? ReflectionCache.ZSteamSocketGetSendQueueSizeMethod?.Invoke(socket, null)
-                                ?? AccessTools.Method(socket.GetType(), "GetSendQueueSize")?.Invoke(socket, null);
-                if (result is int i) return i;
-                if (result is long l) return (int)Math.Min(int.MaxValue, l);
+                                ?? ReflectionCache.ZSteamSocketGetSendQueueSizeMethod?.Invoke(socket, null);
+                if (result is int i)
+                {
+                    bytes = Math.Max(0, i);
+                    return true;
+                }
+                if (result is long l)
+                {
+                    bytes = (int)Math.Max(0, Math.Min(int.MaxValue, l));
+                    return true;
+                }
             }
             catch { }
-            return 0;
+            return false;
         }
 
-        internal static IEnumerable<object> EnumerateZNetPeers()
+        private static object GetNetPeer(object candidate)
         {
-            object znet = ZNetInstance;
-            if (znet == null) yield break;
+            if (candidate == null) return null;
 
-            IEnumerable peers = null;
-            try { peers = ReflectionCache.ZNetGetPeersMethod?.Invoke(znet, null) as IEnumerable; } catch { }
-            if (peers == null)
+            try
             {
-                try { peers = ReflectionCache.ZNetPeersField?.GetValue(znet) as IEnumerable; } catch { }
+                if (ReflectionCache.ZNetPeerType != null && ReflectionCache.ZNetPeerType.IsInstanceOfType(candidate))
+                    return candidate;
+
+                FieldInfo nestedPeer = ReflectionCache.CachedField(candidate.GetType(), "m_peer");
+                object nested = nestedPeer?.GetValue(candidate);
+                if (nested != null && !ReferenceEquals(nested, candidate))
+                    return nested;
+
+                if (ReflectionCache.CachedField(candidate.GetType(), "m_rpc") != null)
+                    return candidate;
             }
-            if (peers == null) yield break;
-            foreach (object peer in peers) yield return peer;
+            catch { }
+
+            return null;
         }
 
         private static object TryGet(Func<object, object> getter, object instance)

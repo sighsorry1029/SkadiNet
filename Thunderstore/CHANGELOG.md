@@ -1,5 +1,8 @@
 | `Version` | `Update Notes`                 |
 |-----------|--------------------------------|
+| 1.0.7     | - Added optional surface/dungeon ZDO filtering with safe transition overlap, prefab exceptions, and same-layer ownership assignment; removed the DebugLogging option and its diagnostic hot-path instrumentation |
+| 1.0.6     | - Added peer-specific backpressure and shared Steam drain pacing, restored automatic Steam bandwidth estimation, and removed compatibility with older SkadiNet builds |
+| 1.0.5     | - Removed unsafe RPC AoI and impossible backfill paths, corrected peer and ownership identity, hardened negotiated compression and cleanup, and simplified reflection/config state |
 | 1.0.4     | - Replaced per-ping by-ref reflection calls with cached allocation-free delegates to prevent Mono handle buildup |
 | 1.0.3     | - Simplified ownership and reflection paths, hardened compression and ZDO patch safety, removed hitch diagnostics, and placed the DLL at the package root |
 | 1.0.2     | - Fixed SendZDOs queue-limit patching on current Valheim builds and simplified the README |

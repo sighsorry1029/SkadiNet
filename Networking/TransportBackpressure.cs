@@ -18,6 +18,8 @@ namespace SkadiNet
         private const int ResultOk = 1;
         private const int ResultLimitExceeded = 25;
         private const double BackoffResetSeconds = 1.0;
+        private const double CriticalAdmissionLeaseSeconds = 1.0;
+        private const int MaxSocketWrapperDepth = 128;
 
         private static ConditionalWeakTable<object, SocketState> _states = new ConditionalWeakTable<object, SocketState>();
         private static bool _nativeReady;
@@ -121,6 +123,11 @@ namespace SkadiNet
                     ? initial ? EffectiveConfig.InitialZdoTargetBytes : EffectiveConfig.NormalZdoTargetBytes
                     : VanillaZdoLimitBytes;
 
+                if (IsCriticalAdmissionActive(state))
+                {
+                    return true;
+                }
+
                 if (!queueKnown)
                 {
                     state.ZdoPaused = false;
@@ -146,116 +153,75 @@ namespace SkadiNet
 
         internal static int GetZdoQueueLimit(object zdoPeer)
         {
-            if (!EffectiveConfig.SchedulerEnabled ||
+            if (!ModConfig.Enabled.Value ||
                 !NetReflection.TryGetPeerSocket(zdoPeer, out object socket) ||
+                (socket = NormalizeSocket(socket)) == null ||
                 !_states.TryGetValue(socket, out SocketState state))
                 return VanillaZdoLimitBytes;
 
             lock (state)
+            {
+                // Admission safety remains active even when the optional adaptive
+                // scheduler is disabled: a zero budget makes vanilla SendZDOs exit.
+                if (IsCriticalAdmissionActive(state)) return 0;
+                if (!EffectiveConfig.SchedulerEnabled) return VanillaZdoLimitBytes;
                 return Math.Max(4096, state.ZdoLimitBytes);
+            }
         }
 
-        internal static bool CanAttemptSend(object socket, byte[] head)
+        internal static bool CanAttemptSend(object socket)
         {
-            if (socket == null || head == null || !ModConfig.Enabled.Value) return true;
+            if (socket == null || !ModConfig.Enabled.Value) return true;
+            if (!_states.TryGetValue(socket, out SocketState state) || state.BackoffLevel == 0) return true;
 
-            SocketState state = GetState(socket);
             double now = NowSeconds();
             lock (state)
             {
                 if (state.Closing) return true;
 
-                if (now < state.BackoffUntil)
-                    return false;
-
-                int frame = UnityEngine.Time.frameCount;
-                if (state.Frame != frame)
-                {
-                    state.Frame = frame;
-                    state.FrameBytes = 0;
-                    state.FrameMessages = 0;
-                }
-
-                bool nativeKnown = TryGetNativeStatus(socket, state, now, out NativeStatus native);
-                if (nativeKnown)
-                {
-                    long pending = Math.Max(
-                        0L,
-                        (long)native.PendingReliable + native.PendingUnreliable + state.AcceptedBytesSinceStatus);
-                    if (state.NativePaused)
-                    {
-                        if (pending > EffectiveConfig.NativePendingLowBytes)
-                            return false;
-                        state.NativePaused = false;
-                    }
-
-                    if (!state.NativePaused)
-                    {
-                        bool oversizedHeadBlocked = head.Length > EffectiveConfig.NativePendingHighBytes &&
-                                                    pending > EffectiveConfig.NativePendingLowBytes;
-                        bool normalHeadBlocked = head.Length <= EffectiveConfig.NativePendingHighBytes &&
-                                                 pending + head.Length > EffectiveConfig.NativePendingHighBytes;
-                        if (pending >= EffectiveConfig.NativePendingHighBytes || oversizedHeadBlocked || normalHeadBlocked)
-                            state.NativePaused = true;
-                    }
-
-                    if (state.NativePaused)
-                        return false;
-
-                    if (state.BackoffLevel > 0 &&
-                        pending <= EffectiveConfig.NativePendingLowBytes &&
-                        now - state.LastLimitExceededAt >= BackoffResetSeconds)
-                    {
-                        state.BackoffLevel = 0;
-                        state.BackoffUntil = 0;
-                        state.CurrentBackoffMs = 0;
-                    }
-                }
-
-                int messageBudget = nativeKnown ? EffectiveConfig.DrainBudgetMessagesPerFrame : 1;
-                if (state.FrameMessages >= messageBudget ||
-                    (state.FrameMessages > 0 && state.FrameBytes + (long)head.Length > EffectiveConfig.DrainBudgetBytesPerFrame))
-                    return false;
-
-                state.FrameMessages++;
-                state.FrameBytes += head.Length;
-                return true;
+                return now >= state.BackoffUntil;
             }
         }
 
-        internal static void RecordSendResult(object socket, object result, int headBytes)
+        internal static void RecordSendResult(object socket, int resultCode, int headBytes)
         {
             if (socket == null || !ModConfig.Enabled.Value) return;
-            int resultCode;
-            try { resultCode = Convert.ToInt32(result); }
-            catch { return; }
+
+            if (resultCode == ResultOk)
+            {
+                if (!_states.TryGetValue(socket, out SocketState existing) || existing.BackoffLevel == 0)
+                    return;
+
+                double successAt = NowSeconds();
+                lock (existing)
+                {
+                    if (existing.BackoffLevel > 0 && successAt - existing.LastLimitExceededAt >= BackoffResetSeconds)
+                    {
+                        existing.BackoffUntil = 0;
+                        existing.CurrentBackoffMs = 0;
+                        existing.BackoffLevel = 0;
+                    }
+                }
+                return;
+            }
 
             SocketState state = GetState(socket);
             double now = NowSeconds();
             lock (state)
             {
                 state.LastHeadBytes = Math.Max(0, headBytes);
-
-                if (resultCode == ResultOk)
+                state.FailuresSinceLog++;
+                if (resultCode == ResultLimitExceeded)
                 {
-                    state.AcceptedBytesSinceStatus += Math.Max(0, headBytes);
-                    if (state.BackoffLevel > 0 && now - state.LastLimitExceededAt >= BackoffResetSeconds)
-                    {
-                        state.BackoffLevel = 0;
-                        state.BackoffUntil = 0;
-                        state.CurrentBackoffMs = 0;
-                    }
-                    return;
+                    state.BackoffLevel = Math.Min(5, state.BackoffLevel + 1);
+                    state.CurrentBackoffMs = BackoffMilliseconds(state.BackoffLevel);
+                    state.BackoffUntil = now + state.CurrentBackoffMs / 1000.0;
+                    state.LastLimitExceededAt = now;
                 }
 
-                state.FailuresSinceLog++;
-                if (resultCode != ResultLimitExceeded) return;
-
-                state.BackoffLevel = Math.Min(5, state.BackoffLevel + 1);
-                state.CurrentBackoffMs = BackoffMilliseconds(state.BackoffLevel);
-                state.BackoffUntil = now + state.CurrentBackoffMs / 1000.0;
-                state.LastLimitExceededAt = now;
-                state.NativeStatusAt = -1;
+                // Sample native pressure only after an actual send failure. The normal
+                // FIFO path performs no native status call beyond SendMessageToConnection.
+                RefreshNativeStatus(socket, state);
             }
         }
 
@@ -281,7 +247,7 @@ namespace SkadiNet
                 message =
                     $"event=SteamBackpressure result={resultName} headBytes={state.LastHeadBytes} nativeStatusKnown={state.NativeStatusKnown} " +
                     $"pendingReliable={native.PendingReliable} pendingUnreliable={native.PendingUnreliable} " +
-                    $"acceptedSinceStatus={state.AcceptedBytesSinceStatus} sentUnackedReliable={native.SentUnackedReliable} sendRate={native.SendRateBytesPerSecond} " +
+                    $"sentUnackedReliable={native.SentUnackedReliable} sendRate={native.SendRateBytesPerSecond} " +
                     $"queueTimeUs={native.QueueTimeMicroseconds} backoffMs={state.CurrentBackoffMs} " +
                     $"failures={state.FailuresSinceLog} suppressed={state.SuppressedFailureLogs}";
                 state.FailuresSinceLog = 0;
@@ -306,16 +272,110 @@ namespace SkadiNet
 
         internal static void ClearPeer(object peer)
         {
-            if (NetReflection.TryGetPeerSocket(peer, out object socket))
+            if (NetReflection.TryGetPeerSocket(peer, out object socket) &&
+                (socket = NormalizeSocket(socket)) != null)
                 _states.Remove(socket);
+        }
+
+        internal static object NormalizeSocket(object socket)
+        {
+            object current = socket;
+            object cycleCheckpoint = socket;
+            int cyclePower = 1;
+            int cycleLength = 0;
+            for (int depth = 0; current != null && depth < MaxSocketWrapperDepth; depth++)
+            {
+                if (ReflectionCache.ZSteamSocketType?.IsInstanceOfType(current) == true)
+                    return current;
+
+                try
+                {
+                    FieldInfo originalField = ReflectionCache.CachedField(current.GetType(), "Original");
+                    object next = originalField?.GetValue(current);
+                    if (next == null) return null;
+                    current = next;
+
+                    // Allocation-free Brent cycle detection. ServerSync is embedded
+                    // by many mods, so a valid admission chain can be dozens of
+                    // wrappers deep during PeerInfo.
+                    cycleLength++;
+                    if (ReferenceEquals(current, cycleCheckpoint)) return null;
+                    if (cycleLength == cyclePower)
+                    {
+                        cycleCheckpoint = current;
+                        cyclePower = Math.Min(MaxSocketWrapperDepth, cyclePower * 2);
+                        cycleLength = 0;
+                    }
+                }
+                catch { return null; }
+            }
+
+            return ReflectionCache.ZSteamSocketType?.IsInstanceOfType(current) == true ? current : null;
+        }
+
+        internal static bool TryGetAdmissionPressure(
+            object socket,
+            out int managedBytes,
+            out int pendingBytes,
+            out int sentUnackedBytes)
+        {
+            managedBytes = 0;
+            pendingBytes = 0;
+            sentUnackedBytes = 0;
+
+            object canonical = NormalizeSocket(socket);
+            if (!_nativeReady || !SharedDrainEnabled || canonical == null ||
+                ReflectionCache.ZSteamSocketSendQueueField?.FieldType != typeof(Queue<byte[]>))
+                return false;
+
+            try
+            {
+                if (!(ReflectionCache.ZSteamSocketSendQueueField.GetValue(canonical) is Queue<byte[]> queue))
+                    return false;
+
+                long managedTotal = 0;
+                foreach (byte[] package in queue)
+                    managedTotal += package?.Length ?? 0;
+
+                if (!TryReadNativeStatus(canonical, out NativeStatus native)) return false;
+
+                managedBytes = (int)Math.Min(int.MaxValue, Math.Max(0L, managedTotal));
+                pendingBytes = (int)Math.Min(
+                    int.MaxValue,
+                    Math.Max(0L, (long)native.PendingReliable + native.PendingUnreliable));
+                sentUnackedBytes = Math.Max(0, native.SentUnackedReliable);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        internal static void TouchCriticalAdmission(object socket)
+        {
+            object canonical = NormalizeSocket(socket);
+            if (canonical == null) return;
+
+            SocketState state = GetState(canonical);
+            lock (state)
+                state.CriticalAdmissionUntil = NowSeconds() + CriticalAdmissionLeaseSeconds;
         }
 
         private static bool TryGetPeerState(object peer, out SocketState state)
         {
             state = null;
             if (!NetReflection.TryGetPeerSocket(peer, out object socket)) return false;
+            socket = NormalizeSocket(socket);
+            if (socket == null) return false;
             state = GetState(socket);
             return true;
+        }
+
+        private static bool IsCriticalAdmissionActive(SocketState state)
+        {
+            if (state.CriticalAdmissionUntil <= 0) return false;
+            if (NowSeconds() < state.CriticalAdmissionUntil) return true;
+
+            state.CriticalAdmissionUntil = 0;
+            return false;
         }
 
         private static SocketState GetState(object socket)
@@ -341,32 +401,22 @@ namespace SkadiNet
             return now - state.CharacterReadyAt < EffectiveConfig.InitialSyncGraceSeconds;
         }
 
-        private static bool TryGetNativeStatus(object socket, SocketState state, double now, out NativeStatus snapshot)
+        private static void RefreshNativeStatus(object socket, SocketState state)
         {
-            snapshot = default;
-            if (!_nativeReady) return false;
+            if (!_nativeReady) return;
 
-            if (state.NativeStatusAt >= 0 && now - state.NativeStatusAt < EffectiveConfig.NativeStatusCacheSeconds)
-            {
-                snapshot = state.NativeStatus;
-                return state.NativeStatusKnown;
-            }
-
-            state.NativeStatusAt = now;
-            state.NativeStatusKnown = TryReadNativeStatus(socket, out snapshot);
+            state.NativeStatusKnown = TryReadNativeStatus(socket, out NativeStatus snapshot);
             if (state.NativeStatusKnown)
             {
                 state.NativeStatus = snapshot;
-                state.AcceptedBytesSinceStatus = 0;
-                return true;
+                return;
             }
 
             if (!_statusFailureLogged)
             {
                 _statusFailureLogged = true;
-                Plugin.Log?.LogWarning("Steam realtime status is unavailable; using the conservative one-message-per-frame drain budget.");
+                Plugin.Log?.LogWarning("Steam realtime status query failed; shared drain remains active and native telemetry may be incomplete.");
             }
-            return false;
         }
 
         private static bool TryReadNativeStatus(object socket, out NativeStatus snapshot)
@@ -436,15 +486,10 @@ namespace SkadiNet
             internal int ZdoLimitBytes = VanillaZdoLimitBytes;
             internal bool ZdoPaused;
             internal double CharacterReadyAt;
-            internal int Frame = -1;
-            internal long FrameBytes;
-            internal int FrameMessages;
-            internal bool NativePaused;
+            internal double CriticalAdmissionUntil;
             internal NativeStatus NativeStatus;
             internal bool NativeStatusKnown;
-            internal double NativeStatusAt = -1;
-            internal long AcceptedBytesSinceStatus;
-            internal int BackoffLevel;
+            internal volatile int BackoffLevel;
             internal int CurrentBackoffMs;
             internal double BackoffUntil;
             internal double LastLimitExceededAt;
@@ -493,6 +538,7 @@ namespace SkadiNet
             bool valid = peekIndex >= 0 && sendIndex > headStoreIndex && freeIndex > resultStoreIndex &&
                          dequeueIndex > freeIndex && logIndex > dequeueIndex && headLocal >= 0 && resultLocal >= 0 &&
                          nativeSend?.ReturnType.IsEnum == true &&
+                         Enum.GetUnderlyingType(nativeSend.ReturnType) == typeof(int) &&
                          TransportBackpressure.ConfigureNativeAccess(nativeSend);
             if (!valid)
             {
@@ -501,34 +547,33 @@ namespace SkadiNet
             }
 
             InsertFailureLogGate(codes, logIndex, resultLocal, nativeSend.ReturnType, generator);
-            InsertResultRecorder(codes, freeIndex + 1, headLocal, resultLocal, nativeSend.ReturnType);
-            InsertAttemptGate(codes, headStoreIndex + 1, headLocal, generator);
+            InsertResultRecorder(codes, freeIndex + 1, headLocal, resultLocal);
+            InsertAttemptGate(codes, headStoreIndex + 1, generator);
 
             TransportBackpressure.MarkSharedDrainEnabled();
             return codes;
         }
 
-        private static void InsertAttemptGate(List<CodeInstruction> codes, int index, int headLocal, ILGenerator generator)
+        private static void InsertAttemptGate(List<CodeInstruction> codes, int index, ILGenerator generator)
         {
             Label proceed = generator.DefineLabel();
             codes[index].labels.Add(proceed);
             codes.InsertRange(index, new[]
             {
                 new CodeInstruction(OpCodes.Ldarg_0),
-                LoadLocal(headLocal),
                 new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(TransportBackpressure), nameof(TransportBackpressure.CanAttemptSend))),
                 new CodeInstruction(OpCodes.Brtrue, proceed),
                 new CodeInstruction(OpCodes.Ret)
             });
         }
 
-        private static void InsertResultRecorder(List<CodeInstruction> codes, int index, int headLocal, int resultLocal, Type resultType)
+        private static void InsertResultRecorder(List<CodeInstruction> codes, int index, int headLocal, int resultLocal)
         {
             codes.InsertRange(index, new[]
             {
                 new CodeInstruction(OpCodes.Ldarg_0),
                 LoadLocal(resultLocal),
-                new CodeInstruction(OpCodes.Box, resultType),
+                new CodeInstruction(OpCodes.Conv_I4),
                 LoadLocal(headLocal),
                 new CodeInstruction(OpCodes.Ldlen),
                 new CodeInstruction(OpCodes.Conv_I4),

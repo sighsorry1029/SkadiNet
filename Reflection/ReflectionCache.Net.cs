@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 
@@ -19,6 +20,7 @@ namespace SkadiNet
         internal static FieldInfo PeerRefPosField;
         internal static FieldInfo PeerCharacterIdField;
         internal static FieldInfo ZSteamSocketConnectionField;
+        internal static FieldInfo ZSteamSocketSendQueueField;
 
         internal static MethodInfo ZNetIsServerMethod;
         internal static MethodInfo ZNetIsDedicatedMethod;
@@ -46,6 +48,7 @@ namespace SkadiNet
             PeerRefPosField = SilentField(ZNetPeerType, "m_refPos");
             PeerCharacterIdField = SilentField(ZNetPeerType, "m_characterID");
             ZSteamSocketConnectionField = SilentField(ZSteamSocketType, "m_con");
+            ZSteamSocketSendQueueField = SilentField(ZSteamSocketType, "m_sendQueue");
 
             ZNetIsServerMethod = AccessTools.Method(ZNetType, "IsServer", Type.EmptyTypes);
             ZNetIsDedicatedMethod = AccessTools.Method(ZNetType, "IsDedicated", Type.EmptyTypes);

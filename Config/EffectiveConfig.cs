@@ -30,11 +30,6 @@ namespace SkadiNet
         internal const float DungeonLayerHeight = 1500f;
         internal const float DungeonLayerTransitionGraceSeconds = 2.5f;
 
-        internal const int NativePendingHighBytes = 384 * 1024;
-        internal const int NativePendingLowBytes = 192 * 1024;
-        internal const int DrainBudgetBytesPerFrame = 64 * 1024;
-        internal const int DrainBudgetMessagesPerFrame = 8;
-        internal const double NativeStatusCacheSeconds = 0.05;
         internal const double BackpressureSummarySeconds = 5.0;
 
         internal const int CompressionFailureLimitPerPeer = 1;

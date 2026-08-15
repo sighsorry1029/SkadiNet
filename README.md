@@ -10,7 +10,8 @@ The server and every player must use the same SkadiNet version.
 ## What it does
 
 - Sends world updates at a steady rate for each player.
-- Slows an individual connection when its queue fills without holding back everyone else.
+- Backs off only the connection that Steam reports as full, without holding back everyone else.
+- Lets ServerCharacters profile data go first during login instead of competing with routine world updates.
 - Reduces tiny repeated movement and rotation updates.
 - Compresses network data when both sides support it.
 - Recovers object ownership when a player disconnects.

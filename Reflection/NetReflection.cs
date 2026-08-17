@@ -8,26 +8,20 @@ namespace SkadiNet
     internal static class NetReflection
     {
         private static Func<object, object> _peerRpcGetter;
-        private static Func<object, object> _peerSocketGetter;
         private static Func<object, object> _peerUidGetter;
         private static Func<object, Vector3> _peerRefPosGetter;
         private static Func<object, object> _peerCharacterIdGetter;
-        private static Func<object, bool> _zdoIdIsNone;
         private static Func<object, Vector3> _znetReferencePositionGetter;
         private static Func<object, object> _rpcSocketGetter;
-        private static Func<object, object> _socketSendQueueSizeGetter;
 
         internal static void Initialize()
         {
             _peerRpcGetter = ReflectionDelegateFactory.BoxedFieldGetter(ReflectionCache.PeerRpcField);
-            _peerSocketGetter = ReflectionDelegateFactory.BoxedFieldGetter(ReflectionCache.PeerSocketField);
             _peerUidGetter = ReflectionDelegateFactory.BoxedFieldGetter(ReflectionCache.PeerUidField);
             _peerRefPosGetter = ReflectionDelegateFactory.Vector3FieldGetter(ReflectionCache.PeerRefPosField);
             _peerCharacterIdGetter = ReflectionDelegateFactory.BoxedFieldGetter(ReflectionCache.PeerCharacterIdField);
-            _zdoIdIsNone = ReflectionDelegateFactory.BooleanInstanceMethod(ReflectionCache.ZDOIDIsNoneMethod);
             _znetReferencePositionGetter = ReflectionDelegateFactory.Vector3InstanceMethod(ReflectionCache.ZNetGetReferencePositionMethod);
             _rpcSocketGetter = ReflectionDelegateFactory.BoxedInstanceMethod(ReflectionCache.ZRpcGetSocketMethod);
-            _socketSendQueueSizeGetter = ReflectionDelegateFactory.BoxedInstanceMethod(ReflectionCache.ZSteamSocketGetSendQueueSizeMethod);
         }
 
         internal static object ZNetInstance => ReflectionCache.ZNetInstanceField?.GetValue(null);
@@ -112,36 +106,6 @@ namespace SkadiNet
             catch { return null; }
         }
 
-        internal static bool TryGetPeerSocket(object peer, out object socket)
-        {
-            socket = null;
-            if (peer == null) return false;
-
-            try
-            {
-                object netPeer = GetNetPeer(peer);
-                socket = TryGet(_peerSocketGetter, netPeer);
-                return socket != null;
-            }
-            catch { return false; }
-        }
-
-        internal static bool TryIsCharacterReady(object peer, out bool ready)
-        {
-            ready = false;
-            if (peer == null) return false;
-
-            try
-            {
-                object netPeer = GetNetPeer(peer);
-                object characterId = TryGet(_peerCharacterIdGetter, netPeer);
-                if (characterId == null || _zdoIdIsNone == null) return false;
-                ready = !_zdoIdIsNone(characterId);
-                return true;
-            }
-            catch { return false; }
-        }
-
         internal static bool TryGetPeerCharacterId(object peer, out object characterId)
         {
             characterId = null;
@@ -187,34 +151,6 @@ namespace SkadiNet
                 if (znet != null && ReflectionCache.ZNetGetReferencePositionMethod?.Invoke(znet, null) is Vector3 reflected)
                 {
                     position = reflected;
-                    return true;
-                }
-            }
-            catch { }
-            return false;
-        }
-
-        internal static bool TryGetSendQueueSizeForPeer(object zdoPeer, out int bytes)
-        {
-            bytes = 0;
-            try
-            {
-                object rpc = GetPeerRpc(zdoPeer);
-                if (rpc == null) return false;
-
-                object socket = GetSocketFromRpc(rpc);
-                if (socket == null) return false;
-
-                object result = TryGet(_socketSendQueueSizeGetter, socket)
-                                ?? ReflectionCache.ZSteamSocketGetSendQueueSizeMethod?.Invoke(socket, null);
-                if (result is int i)
-                {
-                    bytes = Math.Max(0, i);
-                    return true;
-                }
-                if (result is long l)
-                {
-                    bytes = (int)Math.Max(0, Math.Min(int.MaxValue, l));
                     return true;
                 }
             }

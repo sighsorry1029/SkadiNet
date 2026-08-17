@@ -40,7 +40,6 @@ namespace SkadiNet
         internal static MethodInfo ZDOPersistentGetter;
         internal static MethodInfo ZDOIDUserIDGetter;
         internal static MethodInfo ZDOIDIDGetter;
-        internal static MethodInfo ZDOIDIsNoneMethod;
         internal static MethodInfo ZDOManForceSendZDOMethod;
         internal static MethodInfo ZDOManGetSessionIdMethod;
         internal static MethodInfo ZDOManGetZDOMethod;
@@ -97,7 +96,6 @@ namespace SkadiNet
             ZDOPersistentGetter = AccessTools.PropertyGetter(ZDOType, "Persistent") ?? AccessTools.Method(ZDOType, "get_Persistent");
             ZDOIDUserIDGetter = AccessTools.PropertyGetter(ZDOIDType, "UserID") ?? AccessTools.Method(ZDOIDType, "get_UserID");
             ZDOIDIDGetter = AccessTools.PropertyGetter(ZDOIDType, "ID") ?? AccessTools.Method(ZDOIDType, "get_ID");
-            ZDOIDIsNoneMethod = AccessTools.Method(ZDOIDType, "IsNone", Type.EmptyTypes);
             ZDOManForceSendZDOMethod = ZDOManType != null && ZDOIDType != null
                 ? AccessTools.Method(ZDOManType, "ForceSendZDO", new[] { ZDOIDType })
                 : null;

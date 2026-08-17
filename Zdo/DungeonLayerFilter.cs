@@ -12,6 +12,7 @@ namespace SkadiNet
     internal static class DungeonLayerFilter
     {
         private const string DungeonSplitterGuid = "dungeon_splitter";
+        private static readonly int LocationProxyHash = StableHash("LocationProxy");
         private static HashSet<int> _alwaysLoad = new HashSet<int>();
         private static HashSet<int> _alwaysSend = new HashSet<int>();
         private static HashSet<int> _customAlwaysSend = new HashSet<int>();
@@ -237,7 +238,11 @@ namespace SkadiNet
         internal static bool IsSameOwnershipLayer(object zdo, Vector3 referencePosition, long uid)
         {
             if (!_ownershipCheckActive || uid == 0 || zdo == null) return true;
-            return !ZdoReflection.TryGetPosition(zdo, out Vector3 position) || IsDungeon(position) == IsDungeon(referencePosition);
+            if (!ZdoReflection.TryGetPosition(zdo, out Vector3 position) ||
+                IsDungeon(position) == IsDungeon(referencePosition))
+                return true;
+
+            return IsLocationProxyOrUnknown(zdo);
         }
 
         internal static bool IsOwnershipCandidateAllowed(Vector3 zdoPosition, Vector3 peerPosition)
@@ -370,11 +375,16 @@ namespace SkadiNet
             return position.y >= EffectiveConfig.DungeonLayerHeight;
         }
 
+        private static bool IsLocationProxyOrUnknown(object zdo)
+        {
+            return !ZdoReflection.TryGetPrefabHash(zdo, out int prefabHash) || prefabHash == LocationProxyHash;
+        }
+
         private static HashSet<int> CreateBaseAlwaysLoad()
         {
             return new HashSet<int>
             {
-                StableHash("LocationProxy"),
+                LocationProxyHash,
                 StableHash("_ZoneCtrl"),
                 StableHash("_TerrainCompiler")
             };

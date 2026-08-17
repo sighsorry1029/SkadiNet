@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 
@@ -15,12 +14,9 @@ namespace SkadiNet
 
         internal static FieldInfo ZNetInstanceField;
         internal static FieldInfo PeerRpcField;
-        internal static FieldInfo PeerSocketField;
         internal static FieldInfo PeerUidField;
         internal static FieldInfo PeerRefPosField;
         internal static FieldInfo PeerCharacterIdField;
-        internal static FieldInfo ZSteamSocketConnectionField;
-        internal static FieldInfo ZSteamSocketSendQueueField;
 
         internal static MethodInfo ZNetIsServerMethod;
         internal static MethodInfo ZNetIsDedicatedMethod;
@@ -30,7 +26,6 @@ namespace SkadiNet
         internal static MethodInfo ZRpcRegisterGenericPackageMethod;
         internal static MethodInfo ZSteamSocketSendMethod;
         internal static MethodInfo ZSteamSocketRecvMethod;
-        internal static MethodInfo ZSteamSocketGetSendQueueSizeMethod;
 
         private static void InitializeNetReflection()
         {
@@ -43,12 +38,9 @@ namespace SkadiNet
             ZNetInstanceField = SilentField(ZNetType, "instance") ?? SilentField(ZNetType, "m_instance") ?? SilentField(ZNetType, "s_instance");
 
             PeerRpcField = SilentField(ZNetPeerType, "m_rpc");
-            PeerSocketField = SilentField(ZNetPeerType, "m_socket");
             PeerUidField = SilentField(ZNetPeerType, "m_uid");
             PeerRefPosField = SilentField(ZNetPeerType, "m_refPos");
             PeerCharacterIdField = SilentField(ZNetPeerType, "m_characterID");
-            ZSteamSocketConnectionField = SilentField(ZSteamSocketType, "m_con");
-            ZSteamSocketSendQueueField = SilentField(ZSteamSocketType, "m_sendQueue");
 
             ZNetIsServerMethod = AccessTools.Method(ZNetType, "IsServer", Type.EmptyTypes);
             ZNetIsDedicatedMethod = AccessTools.Method(ZNetType, "IsDedicated", Type.EmptyTypes);
@@ -58,7 +50,6 @@ namespace SkadiNet
             ZRpcRegisterGenericPackageMethod = FindZRpcPackageRegisterMethod();
             ZSteamSocketSendMethod = ZPackageType == null ? null : AccessTools.Method(ZSteamSocketType, "Send", new[] { ZPackageType });
             ZSteamSocketRecvMethod = AccessTools.Method(ZSteamSocketType, "Recv", Type.EmptyTypes);
-            ZSteamSocketGetSendQueueSizeMethod = AccessTools.Method(ZSteamSocketType, "GetSendQueueSize", Type.EmptyTypes);
         }
 
         private static MethodInfo FindZRpcPackageRegisterMethod()

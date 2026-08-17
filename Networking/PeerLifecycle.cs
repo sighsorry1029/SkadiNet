@@ -11,7 +11,6 @@ namespace SkadiNet
             long uid = 0;
             NetReflection.TryGetPeerUid(peer, out uid);
 
-            TransportBackpressure.ClearPeer(peer);
             FeatureNegotiation.ClearPeer(peer);
             PeerQualityMeter.ClearPeer(peer);
             OwnershipManager.ClearPeer(uid);

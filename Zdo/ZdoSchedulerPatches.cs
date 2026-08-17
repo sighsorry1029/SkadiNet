@@ -77,27 +77,19 @@ namespace SkadiNet
             if (next < 0 || next >= peers.Count) next = 0;
 
             int batch = ComputePeerBatchSize(peers.Count);
-            int visited = 0;
             int attempted = 0;
 
-            while (visited < peers.Count && attempted < batch)
+            while (attempted < batch && attempted < peers.Count)
             {
                 if (next >= peers.Count) next = 0;
                 object peer = peers[next];
                 next++;
-                visited++;
-
-                bool pressurePaused = TransportBackpressure.ShouldPauseZdo(
-                    peer,
-                    UnityEngine.Time.realtimeSinceStartupAsDouble,
-                    out _);
-                if (pressurePaused) continue;
                 attempted++;
 
                 sendZdos.Invoke(zdoMan, new[] { peer, (object)false });
             }
 
-            return next % peers.Count;
+            return peers.Count == 0 ? 0 : next % peers.Count;
         }
 
         private static int ComputePeerBatchSize(int peerCount)
@@ -114,6 +106,14 @@ namespace SkadiNet
     [HarmonyPatch]
     internal static class ZDOManSendZDOsQueueLimitTranspiler
     {
+        internal static int ZdoQueueLimit => !EffectiveConfig.SchedulerEnabled
+            ? 10240
+            : Math.Max(4096, EffectiveConfig.ZdoQueueLimitBytes);
+
+        internal static int ZdoQueueMinPackage => !EffectiveConfig.SchedulerEnabled
+            ? 2048
+            : Math.Max(512, EffectiveConfig.ZdoQueueMinPackageBytes);
+
         [HarmonyPrepare]
         private static bool Prepare()
         {
@@ -137,24 +137,20 @@ namespace SkadiNet
                 return codes;
             }
 
-            var patched = new List<CodeInstruction>(codes.Count + limitMatches);
-            foreach (CodeInstruction code in codes)
+            for (int index = 0; index < codes.Count; index++)
             {
+                CodeInstruction code = codes[index];
                 if (code.opcode == OpCodes.Ldc_I4 && code.operand is int i && i == 10240)
                 {
-                    var loadPeer = new CodeInstruction(OpCodes.Ldarg_1);
-                    loadPeer.labels.AddRange(code.labels);
-                    loadPeer.blocks.AddRange(code.blocks);
-                    patched.Add(loadPeer);
-                    patched.Add(new CodeInstruction(
-                        OpCodes.Call,
-                        AccessTools.Method(typeof(TransportBackpressure), nameof(TransportBackpressure.GetZdoQueueLimit))));
-                    continue;
+                    codes[index] = Replacement(code, nameof(ZdoQueueLimit));
                 }
-                patched.Add(code);
+                else if (code.opcode == OpCodes.Ldc_I4 && code.operand is int minPackage && minPackage == 2048)
+                {
+                    codes[index] = Replacement(code, nameof(ZdoQueueMinPackage));
+                }
             }
 
-            return patched;
+            return codes;
         }
 
         private static int CountIntConstant(IEnumerable<CodeInstruction> codes, int value)
@@ -166,6 +162,16 @@ namespace SkadiNet
                     count++;
             }
             return count;
+        }
+
+        private static CodeInstruction Replacement(CodeInstruction original, string propertyName)
+        {
+            var replacement = new CodeInstruction(
+                OpCodes.Call,
+                AccessTools.PropertyGetter(typeof(ZDOManSendZDOsQueueLimitTranspiler), propertyName));
+            replacement.labels.AddRange(original.labels);
+            replacement.blocks.AddRange(original.blocks);
+            return replacement;
         }
 
     }

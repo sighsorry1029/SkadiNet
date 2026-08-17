@@ -16,21 +16,12 @@ namespace SkadiNet
         internal static float SendInterval => Map(ModConfig.SchedulerThroughput, 0.10f, 0.05f, 0.02f);
         internal static int BasePeersPerTick => MapInt(ModConfig.SchedulerThroughput, 1, 4, 12);
         internal static int MaxPeersPerTick => MapInt(ModConfig.SchedulerThroughput, 4, 12, 32);
-
-        // Transport safety is fixed so the throughput slider cannot bypass backpressure.
-        internal const int InitialZdoTargetBytes = 24 * 1024;
-        internal const int NormalZdoTargetBytes = 64 * 1024;
-        internal const int InitialZdoHighBytes = 32 * 1024;
-        internal const int InitialZdoLowBytes = 16 * 1024;
-        internal const int NormalZdoHighBytes = 128 * 1024;
-        internal const int NormalZdoLowBytes = 64 * 1024;
-        internal const double InitialSyncGraceSeconds = 7.0;
+        internal static int ZdoQueueLimitBytes => MapInt(ModConfig.SchedulerThroughput, 10 * 1024, 64 * 1024, 192 * 1024);
+        internal static int ZdoQueueMinPackageBytes => MapInt(ModConfig.SchedulerThroughput, 2048, 2048, 768);
 
         // Layer semantics are fixed so every peer classifies transitions identically.
         internal const float DungeonLayerHeight = 1500f;
         internal const float DungeonLayerTransitionGraceSeconds = 2.5f;
-
-        internal const double BackpressureSummarySeconds = 5.0;
 
         internal const int CompressionFailureLimitPerPeer = 1;
 

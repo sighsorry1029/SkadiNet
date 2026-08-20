@@ -254,14 +254,17 @@ namespace SkadiNet
         {
             position = Vector3.zero;
             if (peer == null) return false;
-            if (!Active) return NetReflection.TryGetPeerRefPos(peer, out position);
+
+            // Match vanilla streaming and ownership, which use the peer reference position.
+            if (NetReflection.TryGetPeerRefPos(peer, out position)) return true;
+            if (!Active) return false;
 
             if (NetReflection.TryGetPeerCharacterId(peer, out object characterId) &&
                 ZdoReflection.TryGetZdo(characterId, out object characterZdo) &&
                 ZdoReflection.TryGetPosition(characterZdo, out position))
                 return true;
 
-            return NetReflection.TryGetPeerRefPos(peer, out position);
+            return false;
         }
 
         internal static int FindUniqueCall(IList<CodeInstruction> codes, MethodInfo method)

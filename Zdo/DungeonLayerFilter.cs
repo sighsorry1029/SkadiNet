@@ -12,10 +12,18 @@ namespace SkadiNet
     internal static class DungeonLayerFilter
     {
         private const string DungeonSplitterGuid = "dungeon_splitter";
+        private const double TeleportFloorWaitSeconds = 8d;
         private static readonly int LocationProxyHash = StableHash("LocationProxy");
         private static HashSet<int> _alwaysLoad = new HashSet<int>();
         private static HashSet<int> _alwaysSend = new HashSet<int>();
         private static HashSet<int> _customAlwaysSend = new HashSet<int>();
+
+        private static MethodInfo _playerIsTeleportingMethod;
+        private static FieldInfo _playerTeleportFromPositionField;
+        private static FieldInfo _playerTeleportTargetPositionField;
+        private static FieldInfo _playerDistantTeleportField;
+        private static MethodInfo _zoneSystemInstanceGetter;
+        private static MethodInfo _zoneSystemFindFloorMethod;
 
         private static bool _serverPatchReady;
         private static bool _clientPatchReady;
@@ -30,7 +38,13 @@ namespace SkadiNet
         private static bool _clientDungeon;
         private static bool _previousDungeon;
         private static double _previousLayerUntil;
+        private static bool _floorWaitTracking;
+        private static object _floorWaitPlayer;
+        private static Vector3 _floorWaitTarget;
+        private static double _floorWaitUntil;
         [ThreadStatic] private static bool _ownershipCheckActive;
+        [ThreadStatic] private static List<object> _priorityObjects;
+        [ThreadStatic] private static List<object> _remainingObjects;
 
         internal static void Initialize()
         {
@@ -43,6 +57,17 @@ namespace SkadiNet
             _active = false;
             _hasClientLayer = false;
             _previousLayerUntil = 0;
+            ResetTeleportFloorWait();
+
+            _playerIsTeleportingMethod = AccessTools.Method(ReflectionCache.PlayerType, "IsTeleporting", Type.EmptyTypes);
+            _playerTeleportFromPositionField = AccessTools.Field(ReflectionCache.PlayerType, "m_teleportFromPos");
+            _playerTeleportTargetPositionField = AccessTools.Field(ReflectionCache.PlayerType, "m_teleportTargetPos");
+            _playerDistantTeleportField = AccessTools.Field(ReflectionCache.PlayerType, "m_distantTeleport");
+            _zoneSystemInstanceGetter = AccessTools.PropertyGetter(ReflectionCache.ZoneSystemType, "instance");
+            _zoneSystemFindFloorMethod = AccessTools.Method(
+                ReflectionCache.ZoneSystemType,
+                "FindFloor",
+                new[] { typeof(Vector3), typeof(float).MakeByRefType() });
 
             _dungeonSplitterInstalled = Chainloader.PluginInfos.ContainsKey(DungeonSplitterGuid);
             _alwaysLoad = CreateBaseAlwaysLoad();
@@ -66,6 +91,7 @@ namespace SkadiNet
 
             _hasClientLayer = false;
             _previousLayerUntil = 0;
+            ResetTeleportFloorWait();
         }
 
         internal static void LogStartupStatus()
@@ -164,7 +190,7 @@ namespace SkadiNet
                     {
                         if (ReflectionCache.TeleportType != null && prefab.GetComponentInChildren(ReflectionCache.TeleportType, true) != null)
                             alwaysLoad.Add(hash);
-                        if (ReflectionCache.DungeonGeneratorType != null && prefab.GetComponent(ReflectionCache.DungeonGeneratorType) != null)
+                        if (ReflectionCache.DungeonGeneratorType != null && prefab.GetComponentInChildren(ReflectionCache.DungeonGeneratorType, true) != null)
                             alwaysSend.Add(hash);
                     }
                     catch { }
@@ -210,6 +236,100 @@ namespace SkadiNet
         {
             if (!ClientSessionActive) return;
             FilterCandidates(objects, IsDungeon(point), false, false, true, false);
+        }
+
+        internal static void ApplyTeleportFloorReadinessGuard(Vector3 point, ref bool ready)
+        {
+            if (!ClientSessionActive)
+            {
+                ResetTeleportFloorWait();
+                return;
+            }
+
+            if (!TryGetActiveCrossLayerTeleport(out object player, out Vector3 target))
+            {
+                ResetTeleportFloorWait();
+                return;
+            }
+
+            // Other readiness probes must not restart or cancel the active entry wait.
+            if ((point - target).sqrMagnitude > 0.01f || !ready) return;
+
+            if (!_floorWaitTracking ||
+                !ReferenceEquals(_floorWaitPlayer, player) ||
+                (target - _floorWaitTarget).sqrMagnitude > 0.01f)
+            {
+                _floorWaitTracking = true;
+                _floorWaitPlayer = player;
+                _floorWaitTarget = target;
+                _floorWaitUntil = 0d;
+            }
+
+            if (!TryFindFloor(point, out bool floorFound))
+            {
+                ResetTeleportFloorWait();
+                return;
+            }
+
+            if (floorFound)
+            {
+                ResetTeleportFloorWait();
+                return;
+            }
+
+            double now = Time.realtimeSinceStartupAsDouble;
+            if (_floorWaitUntil <= 0d)
+                _floorWaitUntil = now + TeleportFloorWaitSeconds;
+
+            if (now < _floorWaitUntil)
+            {
+                ready = false;
+                return;
+            }
+
+            // Let the original non-distant teleport report a genuinely missing floor.
+            ResetTeleportFloorWait();
+        }
+
+        internal static bool TeleportFloorGuardTargetsReady =>
+            ReflectionCache.PlayerLocalPlayerField != null &&
+            _playerIsTeleportingMethod != null &&
+            _playerTeleportFromPositionField != null &&
+            _playerTeleportTargetPositionField != null &&
+            _playerDistantTeleportField != null &&
+            _zoneSystemInstanceGetter != null &&
+            _zoneSystemFindFloorMethod != null;
+
+        internal static void PrioritizeAlwaysSend(object peer, IList objects)
+        {
+            if (!Active || objects == null ||
+                !FeatureNegotiation.IsDungeonLayerNegotiatedForPeer(peer) ||
+                !TryGetPeerPosition(peer, out Vector3 peerPosition))
+                return;
+
+            bool peerDungeon = IsDungeon(peerPosition);
+            List<object> priority = _priorityObjects ?? (_priorityObjects = new List<object>());
+            List<object> remaining = _remainingObjects ?? (_remainingObjects = new List<object>());
+            priority.Clear();
+            remaining.Clear();
+
+            for (int i = 0; i < objects.Count; i++)
+            {
+                object zdo = objects[i];
+                (IsCrossLayerAlwaysSend(zdo, peerDungeon) ? priority : remaining).Add(zdo);
+            }
+
+            if (priority.Count == 0)
+            {
+                remaining.Clear();
+                return;
+            }
+
+            int write = 0;
+            for (int i = 0; i < priority.Count; i++) objects[write++] = priority[i];
+            for (int i = 0; i < remaining.Count; i++) objects[write++] = remaining[i];
+            priority.Clear();
+            remaining.Clear();
         }
 
         internal static void RefreshOwnershipReferencePosition(object zdoMan, ref Vector3 referencePosition, long uid)
@@ -373,6 +493,61 @@ namespace SkadiNet
             catch { return false; }
         }
 
+        private static bool IsCrossLayerAlwaysSend(object zdo, bool peerDungeon)
+        {
+            return ZdoReflection.TryGetPosition(zdo, out Vector3 position) &&
+                   IsDungeon(position) != peerDungeon &&
+                   ZdoReflection.TryGetPrefabHash(zdo, out int prefabHash) &&
+                   (_alwaysSend.Contains(prefabHash) || _customAlwaysSend.Contains(prefabHash));
+        }
+
+        private static bool TryGetActiveCrossLayerTeleport(out object player, out Vector3 target)
+        {
+            player = null;
+            target = Vector3.zero;
+            try
+            {
+                player = ReflectionCache.PlayerLocalPlayerField?.GetValue(null);
+                if (player == null || !(bool)_playerIsTeleportingMethod.Invoke(player, null)) return false;
+                if ((bool)_playerDistantTeleportField.GetValue(player)) return false;
+
+                Vector3 from = (Vector3)_playerTeleportFromPositionField.GetValue(player);
+                target = (Vector3)_playerTeleportTargetPositionField.GetValue(player);
+                return IsDungeon(from) != IsDungeon(target);
+            }
+            catch
+            {
+                player = null;
+                target = Vector3.zero;
+                return false;
+            }
+        }
+
+        private static bool TryFindFloor(Vector3 point, out bool found)
+        {
+            found = false;
+            try
+            {
+                object zoneSystem = _zoneSystemInstanceGetter.Invoke(null, null);
+                if (zoneSystem == null) return false;
+
+                object[] args = { point, 0f };
+                object result = _zoneSystemFindFloorMethod.Invoke(zoneSystem, args);
+                if (!(result is bool value)) return false;
+                found = value;
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static void ResetTeleportFloorWait()
+        {
+            _floorWaitTracking = false;
+            _floorWaitPlayer = null;
+            _floorWaitTarget = Vector3.zero;
+            _floorWaitUntil = 0d;
+        }
+
         private static bool IsDungeon(Vector3 position)
         {
             return position.y >= EffectiveConfig.DungeonLayerHeight;
@@ -432,6 +607,7 @@ namespace SkadiNet
         {
             _hasClientLayer = false;
             _previousLayerUntil = 0;
+            ResetTeleportFloorWait();
             RefreshActive();
         }
 
@@ -447,6 +623,7 @@ namespace SkadiNet
                       !_dungeonSplitterInstalled &&
                       PatchTargetsReady &&
                       _prefabPoliciesReady;
+            if (!_active) ResetTeleportFloorWait();
         }
     }
 
@@ -476,13 +653,21 @@ namespace SkadiNet
                 // Keep vanilla's later ForceSendZDO path as an explicit priority/safety override.
                 int force = DungeonLayerFilter.FindCallByName(codes, "AddForceSendZdos", sort + 1);
                 MethodInfo filter = AccessTools.Method(typeof(DungeonLayerFilter), nameof(DungeonLayerFilter.FilterServerCandidates));
+                MethodInfo prioritize = AccessTools.Method(typeof(DungeonLayerFilter), nameof(DungeonLayerFilter.PrioritizeAlwaysSend));
 
-                if (find < 0 || sort <= find || force <= sort || filter == null ||
+                if (find < 0 || sort <= find || force <= sort || filter == null || prioritize == null ||
                     !DungeonLayerFilter.SafeToInsertAfter(codes, find) ||
+                    !DungeonLayerFilter.SafeToInsertAfter(codes, sort) ||
                     !typeof(IList).IsAssignableFrom(ReflectionCache.ZDOManTempSectorObjectsField.FieldType) ||
                     !typeof(IList).IsAssignableFrom(ReflectionCache.ZDOManTempToSyncDistantField.FieldType))
                     return Skip(original, "CreateSyncList anchors changed");
 
+                codes.InsertRange(sort + 1, new[]
+                {
+                    new CodeInstruction(OpCodes.Ldarg_1),
+                    new CodeInstruction(OpCodes.Ldarg_2),
+                    new CodeInstruction(OpCodes.Call, prioritize)
+                });
                 codes.InsertRange(find + 1, new[]
                 {
                     new CodeInstruction(OpCodes.Ldarg_1),
@@ -574,10 +759,17 @@ namespace SkadiNet
         private static bool Prepare()
         {
             DungeonLayerFilter.MarkAreaReadyPatch(false);
-            return DungeonLayerFilter.IsSupportedTarget(TargetMethod()) && ReflectionCache.ZNetSceneTempCurrentObjectsField != null;
+            return DungeonLayerFilter.IsSupportedTarget(TargetMethod()) &&
+                   ReflectionCache.ZNetSceneTempCurrentObjectsField != null &&
+                   DungeonLayerFilter.TeleportFloorGuardTargetsReady;
         }
 
         private static MethodBase TargetMethod() => ReflectionCache.ZNetSceneIsAreaReadyMethod;
+
+        private static void Postfix(Vector3 __0, ref bool __result)
+        {
+            DungeonLayerFilter.ApplyTeleportFloorReadinessGuard(__0, ref __result);
+        }
 
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {

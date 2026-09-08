@@ -1,5 +1,6 @@
 | `Version` | `Update Notes`                 |
 |-----------|--------------------------------|
+| 1.1.2     | - Reduced unnecessary packet copying before compression and temporary ownership-candidate allocations; simplified ping bookkeeping, reflection key caching, and dungeon-layer state resets while preserving existing settings and wire protocols |
 | 1.1.1     | - Fixed intermittent and persistent dungeon-entry `Blocked` failures on dedicated servers with `DungeonLayerFiltering` enabled by briefly waiting for entrance floors and prioritizing nested dungeon generators and configured entrance prefabs |
 | 1.1.0     | - Fixed zone loading and ownership while Server Devcommands ghost invisibility is active by using Valheim's peer reference position for dungeon-layer decisions, without exposing the ghost player |
 | 1.0.9     | - Restored the simpler 1.0.5-style `SchedulerThroughput` ZDO limits, set Steam send rate to 50 MB/s with a 100 MB send buffer, removed connection-phase queue state, shared-drain backoff, and ServerCharacters-specific patching, and restored LocationProxy ownership for static interior interactions such as custom boss altars |

@@ -74,18 +74,17 @@ namespace SkadiNet
 
         internal static void UpdateFromRpc(object rpc)
         {
-            UpdateFromRpcCore(rpc);
-        }
-
-        private static PeerQualityState UpdateFromRpcCore(object rpc)
-        {
-            if (!EffectiveConfig.PeerQualityEnabled || rpc == null) return null;
+            if (!EffectiveConfig.PeerQualityEnabled || rpc == null) return;
 
             float pingMs = TryReadPingMs(rpc);
-            if (pingMs <= 0f || float.IsNaN(pingMs) || float.IsInfinity(pingMs)) return GetOrCreateByRpc(rpc);
+            if (pingMs <= 0f || float.IsNaN(pingMs) || float.IsInfinity(pingMs))
+            {
+                GetOrCreateByRpc(rpc);
+                return;
+            }
 
             PeerQualityState state = GetOrCreateByRpc(rpc);
-            if (state == null) return null;
+            if (state == null) return;
 
             double now = UnityEngine.Time.realtimeSinceStartupAsDouble;
             lock (Lock)
@@ -114,8 +113,6 @@ namespace SkadiNet
                     state.PingJitterMs * EffectiveConfig.PeerQualityJitterWeight +
                     state.PingEmaMs * EffectiveConfig.PeerQualityEmaWeight;
             }
-
-            return state;
         }
 
         private static float TryReadPingMs(object rpc)

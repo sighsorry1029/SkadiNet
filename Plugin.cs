@@ -10,7 +10,7 @@ namespace SkadiNet
     {
         public const string PluginGuid = "sighsorry.SkadiNet";
         public const string PluginName = "SkadiNet";
-        public const string ModVersion = "1.1.1";
+        public const string ModVersion = "1.1.2";
 
         internal static ManualLogSource Log;
         private Harmony _harmony;

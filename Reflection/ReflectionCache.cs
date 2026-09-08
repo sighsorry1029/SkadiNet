@@ -10,12 +10,12 @@ namespace SkadiNet
         internal static readonly Guid VerifiedDedicatedValheimMvid = new Guid("c366779d-f99d-449d-a9e1-6b4e0a4d1800");
 
         private static readonly Dictionary<Type, Dictionary<string, FieldInfo>> FieldCache = new Dictionary<Type, Dictionary<string, FieldInfo>>();
-        private static readonly Dictionary<Type, KeyValueEntryAccessors> KeyValueAccessorsByType = new Dictionary<Type, KeyValueEntryAccessors>();
+        private static readonly Dictionary<Type, PropertyInfo> KeyPropertiesByType = new Dictionary<Type, PropertyInfo>();
 
         internal static void Initialize()
         {
             FieldCache.Clear();
-            KeyValueAccessorsByType.Clear();
+            KeyPropertiesByType.Clear();
 
             InitializeNetReflection();
             InitializeZdoReflection();

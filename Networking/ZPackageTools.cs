@@ -114,6 +114,10 @@ namespace SkadiNet
             compressedPackage = null;
             if (!Ready) return false;
 
+            int size = Size(original);
+            if (size < Math.Max(64, EffectiveConfig.CompressionThresholdBytes) || size > MaxDecompressedPackageBytes)
+                return false;
+
             byte[] raw = GetArray(original);
             if (raw == null || raw.Length < Math.Max(64, EffectiveConfig.CompressionThresholdBytes) || raw.Length > MaxDecompressedPackageBytes)
                 return false;

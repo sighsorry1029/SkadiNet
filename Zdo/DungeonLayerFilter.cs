@@ -55,9 +55,7 @@ namespace SkadiNet
             _prefabPatchReady = false;
             _prefabPoliciesReady = false;
             _active = false;
-            _hasClientLayer = false;
-            _previousLayerUntil = 0;
-            ResetTeleportFloorWait();
+            ResetClientLayerState();
 
             _playerIsTeleportingMethod = AccessTools.Method(ReflectionCache.PlayerType, "IsTeleporting", Type.EmptyTypes);
             _playerTeleportFromPositionField = AccessTools.Field(ReflectionCache.PlayerType, "m_teleportFromPos");
@@ -89,9 +87,7 @@ namespace SkadiNet
             if (ModConfig.DungeonLayerAlwaysSendPrefabs != null)
                 ModConfig.DungeonLayerAlwaysSendPrefabs.SettingChanged -= OnCustomPrefabsChanged;
 
-            _hasClientLayer = false;
-            _previousLayerUntil = 0;
-            ResetTeleportFloorWait();
+            ResetClientLayerState();
         }
 
         internal static void LogStartupStatus()
@@ -219,8 +215,8 @@ namespace SkadiNet
                 return;
 
             bool dungeon = IsDungeon(peerPosition);
-            FilterCandidates(nearObjects, dungeon, false, false, true, true);
-            FilterCandidates(distantObjects, dungeon, false, false, false, false);
+            FilterCandidates(nearObjects, dungeon, allowPrevious: false, previousDungeon: false, allowAlwaysLoad: true, allowAlwaysSend: true);
+            FilterCandidates(distantObjects, dungeon, allowPrevious: false, previousDungeon: false, allowAlwaysLoad: false, allowAlwaysSend: false);
         }
 
         internal static void FilterClientCandidates(IList nearObjects, IList distantObjects)
@@ -228,14 +224,14 @@ namespace SkadiNet
             if (!ClientSessionActive || !HasLocalPlayer() || !NetReflection.TryGetReferencePosition(out Vector3 referencePosition)) return;
 
             UpdateClientLayer(referencePosition, out bool dungeon, out bool allowPrevious, out bool previousDungeon);
-            FilterCandidates(nearObjects, dungeon, allowPrevious, previousDungeon, true, false);
-            FilterCandidates(distantObjects, dungeon, allowPrevious, previousDungeon, false, false);
+            FilterCandidates(nearObjects, dungeon, allowPrevious, previousDungeon, allowAlwaysLoad: true, allowAlwaysSend: false);
+            FilterCandidates(distantObjects, dungeon, allowPrevious, previousDungeon, allowAlwaysLoad: false, allowAlwaysSend: false);
         }
 
         internal static void FilterAreaReadyCandidates(Vector3 point, IList objects)
         {
             if (!ClientSessionActive) return;
-            FilterCandidates(objects, IsDungeon(point), false, false, true, false);
+            FilterCandidates(objects, IsDungeon(point), allowPrevious: false, previousDungeon: false, allowAlwaysLoad: true, allowAlwaysSend: false);
         }
 
         internal static void ApplyTeleportFloorReadinessGuard(Vector3 point, ref bool ready)
@@ -603,11 +599,16 @@ namespace SkadiNet
             }
         }
 
-        private static void OnLayerSettingChanged(object sender, EventArgs args)
+        private static void ResetClientLayerState()
         {
             _hasClientLayer = false;
             _previousLayerUntil = 0;
             ResetTeleportFloorWait();
+        }
+
+        private static void OnLayerSettingChanged(object sender, EventArgs args)
+        {
+            ResetClientLayerState();
             RefreshActive();
         }
 

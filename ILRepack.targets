@@ -18,6 +18,16 @@
     <Delete Files="$(OutputPath)ServerSync.dll" />
   </Target>
 
+  <Target Name="DeployDebugToGame" AfterTargets="MergeServerSync" Condition="'$(DesignTimeBuild)' != 'true' and '$(Configuration)' == 'Debug' and '$(DeployToGame)' == 'true'">
+    <PropertyGroup>
+      <GamePluginDir Condition="'$(GamePluginDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Valheim\BepInEx\plugins</GamePluginDir>
+    </PropertyGroup>
+    <Error Text="Final mod DLL not found: $(TargetPath)" Condition="!Exists('$(TargetPath)')" />
+    <MakeDir Directories="$(GamePluginDir)" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(GamePluginDir)\$(TargetFileName)" />
+    <Message Text="Debug mod DLL deployed to $(GamePluginDir)\$(TargetFileName)" Importance="high" />
+  </Target>
+
   <Target Name="MakeThunderstorePackage" AfterTargets="MergeServerSync" Condition="'$(DesignTimeBuild)' != 'true' and '$(Configuration)' == 'Release'">
     <GetAssemblyIdentity AssemblyFiles="$(TargetPath)">
       <Output TaskParameter="Assemblies" ItemName="SkadiNetPackageAssembly" />

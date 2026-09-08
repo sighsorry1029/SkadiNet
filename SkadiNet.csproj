@@ -22,7 +22,7 @@
     Set VALHEIM_DIR to your Valheim install folder before building.
     Example Windows PowerShell:
       $env:VALHEIM_DIR = 'C:\Program Files (x86)\Steam\steamapps\common\Valheim'
-      dotnet build .\SkadiNet.sln -c Release
+      dotnet build .\SkadiNet.sln -c Debug -p:DeployToGame=true
   -->
   <ItemGroup Condition="'$(VALHEIM_DIR)' != ''">
     <Reference Include="BepInEx">

@@ -22,14 +22,6 @@ namespace SkadiNet
         public double CombatTargetHintTime;
     }
 
-    internal sealed class OwnerCandidate
-    {
-        public long Uid;
-        public float Distance;
-        public float Quality;
-        public float Score;
-    }
-
     internal static class OwnershipManager
     {
         private const int MaxOwnerStates = 50000;
@@ -272,19 +264,18 @@ namespace SkadiNet
             long hintedUid = combatTargetUid != 0
                 ? combatTargetUid
                 : IsCombatHintFresh(state) ? state.CombatTargetUid : 0;
-            OwnerCandidate best = FindBestCandidate(pos, reason, hintedUid);
-            if (best == null)
+            if (!TryFindBestCandidate(pos, reason, hintedUid, out long bestUid, out float bestScore))
             {
                 if (reason == OwnershipCandidateReason.LongUnownedPersistent)
-                    return RecoverToServerOwner(zdo, state, currentOwner, reason);
+                    return RecoverToServerOwner(zdo, state);
                 return false;
             }
 
-            if (best.Uid == currentOwner) return false;
+            if (bestUid == currentOwner) return false;
 
             if (!TryComputeCurrentOwnerScore(currentOwner, pos, hintedUid, currentConnected, currentIsServer, out float currentScore))
                 return false;
-            if (!IsCandidateBetter(best.Score, currentScore, reason)) return false;
+            if (!IsCandidateBetter(bestScore, currentScore, reason)) return false;
 
             float cooldown = reason == OwnershipCandidateReason.CombatTarget ? EffectiveConfig.OwnerHintSwitchCooldownSeconds : EffectiveConfig.OwnerSwitchCooldownSeconds;
             if (shipLike) cooldown = Math.Max(cooldown, EffectiveConfig.ShipOwnerSwitchCooldownSeconds);
@@ -301,7 +292,7 @@ namespace SkadiNet
                 }
             }
 
-            if (!ZdoReflection.TrySetOwner(zdo, best.Uid)) return false;
+            if (!ZdoReflection.TrySetOwner(zdo, bestUid)) return false;
 
             state.LastOwnerChangeTime = now;
             ZdoReflection.ForceSend(zdo);
@@ -309,9 +300,11 @@ namespace SkadiNet
             return true;
         }
 
-        private static OwnerCandidate FindBestCandidate(Vector3 zdoPosition, OwnershipCandidateReason reason, long hintedUid)
+        private static bool TryFindBestCandidate(Vector3 zdoPosition, OwnershipCandidateReason reason, long hintedUid, out long bestUid, out float bestScore)
         {
-            OwnerCandidate best = null;
+            bestUid = 0;
+            bestScore = 0f;
+            bool found = false;
             float radius = reason == OwnershipCandidateReason.CombatTarget
                 ? Math.Max(EffectiveConfig.OwnershipCandidateRadius, EffectiveConfig.OwnerHintCandidateRadius)
                 : EffectiveConfig.OwnershipCandidateRadius;
@@ -329,18 +322,14 @@ namespace SkadiNet
                 if (!CandidateConnectionAllowed(quality, reason)) continue;
 
                 float score = ComputeCandidateScore(uid, distance, quality, hintedUid);
-                if (best == null || score < best.Score)
+                if (!found || score < bestScore)
                 {
-                    best = new OwnerCandidate
-                    {
-                        Uid = uid,
-                        Distance = distance,
-                        Quality = quality?.ConnectionQualityMs ?? 999f,
-                        Score = score
-                    };
+                    bestUid = uid;
+                    bestScore = score;
+                    found = true;
                 }
             }
-            return best;
+            return found;
         }
 
         private static float ComputeCandidateScore(long uid, float distance, PeerQualityState quality, long hintedUid)
@@ -384,7 +373,7 @@ namespace SkadiNet
             return true;
         }
 
-        private static bool RecoverToServerOwner(object zdo, OwnerState state, long currentOwner, OwnershipCandidateReason reason)
+        private static bool RecoverToServerOwner(object zdo, OwnerState state)
         {
             if (!ZdoReflection.TryGetServerSessionId(out long serverUid) || serverUid == 0) return false;
             if (!ZdoReflection.TrySetOwner(zdo, serverUid)) return false;

@@ -21,6 +21,7 @@ namespace SkadiNet
         internal static MethodInfo ZNetIsServerMethod;
         internal static MethodInfo ZNetIsDedicatedMethod;
         internal static MethodInfo ZNetGetReferencePositionMethod;
+        internal static MethodInfo ZNetOnNewConnectionMethod;
         internal static MethodInfo ZRpcGetSocketMethod;
         internal static MethodInfo ZRpcInvokeMethod;
         internal static MethodInfo ZRpcRegisterGenericPackageMethod;
@@ -45,6 +46,9 @@ namespace SkadiNet
             ZNetIsServerMethod = AccessTools.Method(ZNetType, "IsServer", Type.EmptyTypes);
             ZNetIsDedicatedMethod = AccessTools.Method(ZNetType, "IsDedicated", Type.EmptyTypes);
             ZNetGetReferencePositionMethod = AccessTools.Method(ZNetType, "GetReferencePosition", Type.EmptyTypes);
+            ZNetOnNewConnectionMethod = ZNetPeerType == null
+                ? null
+                : AccessTools.Method(ZNetType, "OnNewConnection", new[] { ZNetPeerType });
             ZRpcGetSocketMethod = AccessTools.Method(ZRpcType, "GetSocket", Type.EmptyTypes);
             ZRpcInvokeMethod = AccessTools.Method(ZRpcType, "Invoke", new[] { typeof(string), typeof(object[]) });
             ZRpcRegisterGenericPackageMethod = FindZRpcPackageRegisterMethod();

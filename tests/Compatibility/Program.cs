@@ -43,7 +43,7 @@ internal static class Program
             Call(Cache, "Initialize");
             Call(Policy, "Initialize");
             Check((bool)Policy.GetProperty("OwnershipReady", All).GetValue(null), "ownership ready");
-            foreach (string field in new[] { "ZDOExtraDataGetDataMethod", "ZDOManFindSectorObjectsMethod", "ZNetSceneInActiveAreaMethod", "SendZDOsMethod", "ZDOSetOwnerMethod" })
+            foreach (string field in new[] { "ZDOExtraDataGetDataMethod", "ZDOManFindSectorObjectsMethod", "ZNetSceneInActiveAreaMethod", "SendZDOsMethod", "ZDOSetOwnerMethod", "ZNetOnNewConnectionMethod" })
                 Check(Cache.GetField(field, All).GetValue(null) != null, field);
             Classification();
             Dungeon(args.Contains("--approved"));

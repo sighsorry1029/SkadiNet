@@ -13,7 +13,8 @@ $expected = @(
     @('method', 'System.Boolean ZoneSystem::FindFloor(UnityEngine.Vector3,System.Single&)', 'Public, HideBySig'),
     @('method', 'ZoneSystem ZoneSystem::get_instance()', 'Public, Static, HideBySig, SpecialName'),
     @('method', 'System.Void ZNetScene::CreateDestroyObjects()', 'Private, HideBySig'),
-    @('method', 'System.Boolean ZNetScene::IsAreaReady(UnityEngine.Vector3)', 'Public, HideBySig')
+    @('method', 'System.Boolean ZNetScene::IsAreaReady(UnityEngine.Vector3)', 'Public, HideBySig'),
+    @('method', 'System.Void ZNet::OnNewConnection(ZNetPeer)', 'Private, HideBySig')
 )
 foreach ($case in $expected) {
     $found = @($rows | Where-Object { $_.kind -eq $case[0] -and $_.name -ceq $case[1] })

@@ -367,11 +367,7 @@ namespace SkadiNet
 
         private static MethodBase TargetMethod()
         {
-            Type znet = ReflectionCache.ZNetType ?? AccessTools.TypeByName("ZNet");
-            Type peer = ReflectionCache.ZNetPeerType ?? AccessTools.TypeByName("ZNetPeer");
-            return znet == null || peer == null
-                ? null
-                : AccessTools.Method(znet, "OnNewConnection", new[] { peer });
+            return ReflectionCache.ZNetOnNewConnectionMethod;
         }
 
         private static void Postfix(object __0)

@@ -47,7 +47,7 @@ rewritten, or replaced to make the harness pass.
 ## Recorded result, 2026-09-10
 
 - Product 1.1.3 Release build: 0 warnings/errors; final ILRepack output packaged.
-- Both original targets: 68 assertions passed per target; 11 original metadata
+- Both original targets: 68 assertions passed per target; 12 original metadata
   contracts passed per target. The two Prepare limitations above remain.
 - [Vendored ServerSync](../../Libs/ServerSync.md): exact 73-entry public/protected API;
   verifier passed against both original targets. Final merged IL contains no Everybody

@@ -36,11 +36,7 @@ namespace SkadiNet
             {
                 object znet = ZNetInstance;
                 if (znet == null || ReflectionCache.ZNetIsServerMethod == null) return false;
-                if (_znetIsServer != null)
-                {
-                    try { return _znetIsServer(znet); }
-                    catch { }
-                }
+                if (_znetIsServer != null) return _znetIsServer(znet);
                 return (bool)ReflectionCache.ZNetIsServerMethod.Invoke(znet, null);
             }
             catch { return false; }
@@ -52,11 +48,7 @@ namespace SkadiNet
             {
                 object znet = ZNetInstance;
                 if (znet == null || ReflectionCache.ZNetIsDedicatedMethod == null) return false;
-                if (_znetIsDedicated != null)
-                {
-                    try { return _znetIsDedicated(znet); }
-                    catch { }
-                }
+                if (_znetIsDedicated != null) return _znetIsDedicated(znet);
                 return (bool)ReflectionCache.ZNetIsDedicatedMethod.Invoke(znet, null);
             }
             catch { return false; }

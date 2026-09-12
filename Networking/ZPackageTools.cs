@@ -89,11 +89,7 @@ namespace SkadiNet
             try
             {
                 if (pkg == null || _size == null) return 0;
-                if (_sizeReader != null)
-                {
-                    try { return _sizeReader(pkg); }
-                    catch { }
-                }
+                if (_sizeReader != null) return _sizeReader(pkg);
                 return (int)_size.Invoke(pkg, null);
             }
             catch { return 0; }
@@ -104,11 +100,7 @@ namespace SkadiNet
             try
             {
                 if (pkg == null || _getArray == null) return Array.Empty<byte>();
-                if (_getArrayReader != null)
-                {
-                    try { return _getArrayReader(pkg) as byte[] ?? Array.Empty<byte>(); }
-                    catch { }
-                }
+                if (_getArrayReader != null) return _getArrayReader(pkg) as byte[] ?? Array.Empty<byte>();
                 return _getArray.Invoke(pkg, null) as byte[] ?? Array.Empty<byte>();
             }
             catch { return Array.Empty<byte>(); }
@@ -119,11 +111,7 @@ namespace SkadiNet
             try
             {
                 if (pkg == null || _getPos == null) return 0;
-                if (_getPosReader != null)
-                {
-                    try { return _getPosReader(pkg); }
-                    catch { }
-                }
+                if (_getPosReader != null) return _getPosReader(pkg);
                 return (int)_getPos.Invoke(pkg, null);
             }
             catch { return 0; }

@@ -26,6 +26,9 @@ namespace SkadiNet
         private static MethodInfo _size;
         private static MethodInfo _setPos;
         private static MethodInfo _getPos;
+        private static Func<object, object> _getArrayReader;
+        private static Func<object, int> _sizeReader;
+        private static Func<object, int> _getPosReader;
 
         internal static bool Ready { get; private set; }
 
@@ -49,6 +52,10 @@ namespace SkadiNet
             _size = AccessTools.Method(t, "Size");
             _setPos = AccessTools.Method(t, "SetPos", new[] { typeof(int) });
             _getPos = AccessTools.Method(t, "GetPos");
+
+            _getArrayReader = ReflectionDelegateFactory.BoxedInstanceMethod(_getArray);
+            _sizeReader = ReflectionDelegateFactory.Int32InstanceMethod(_size);
+            _getPosReader = ReflectionDelegateFactory.Int32InstanceMethod(_getPos);
 
             Ready =
                 _ctorEmpty != null &&
@@ -79,19 +86,46 @@ namespace SkadiNet
 
         internal static int Size(object pkg)
         {
-            try { return _size != null && pkg != null ? (int)_size.Invoke(pkg, null) : 0; }
+            try
+            {
+                if (pkg == null || _size == null) return 0;
+                if (_sizeReader != null)
+                {
+                    try { return _sizeReader(pkg); }
+                    catch { }
+                }
+                return (int)_size.Invoke(pkg, null);
+            }
             catch { return 0; }
         }
 
         internal static byte[] GetArray(object pkg)
         {
-            try { return _getArray?.Invoke(pkg, null) as byte[] ?? Array.Empty<byte>(); }
+            try
+            {
+                if (pkg == null || _getArray == null) return Array.Empty<byte>();
+                if (_getArrayReader != null)
+                {
+                    try { return _getArrayReader(pkg) as byte[] ?? Array.Empty<byte>(); }
+                    catch { }
+                }
+                return _getArray.Invoke(pkg, null) as byte[] ?? Array.Empty<byte>();
+            }
             catch { return Array.Empty<byte>(); }
         }
 
         internal static int GetPos(object pkg)
         {
-            try { return _getPos != null ? (int)_getPos.Invoke(pkg, null) : 0; }
+            try
+            {
+                if (pkg == null || _getPos == null) return 0;
+                if (_getPosReader != null)
+                {
+                    try { return _getPosReader(pkg); }
+                    catch { }
+                }
+                return (int)_getPos.Invoke(pkg, null);
+            }
             catch { return 0; }
         }
 

@@ -198,6 +198,8 @@ internal static class Program
     private static void Codec()
     {
         Type codec = ModType("ZPackageTools"), package = game.GetType("ZPackage");
+        foreach (string field in new[] { "_getArrayReader", "_sizeReader", "_getPosReader" })
+            Check(codec.GetField(field, All).GetValue(null) != null, field);
         Check((bool)codec.GetProperty("Ready", All).GetValue(null), "codec bindings");
         byte[] bytes = Enumerable.Repeat((byte)42, 16000).ToArray();
         object raw = Activator.CreateInstance(package, new object[] { bytes });

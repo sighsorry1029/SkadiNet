@@ -205,7 +205,8 @@ namespace SkadiNet
 
             double now = Time.realtimeSinceStartupAsDouble;
 
-            bool currentConnected = currentOwner != 0 && IsUidCurrentlyConnected(currentOwner);
+            object currentOwnerPeer = currentOwner != 0 ? FindZdoPeerByUid(currentOwner) : null;
+            bool currentConnected = currentOwnerPeer != null;
             bool serverSessionKnown = ZdoReflection.TryGetServerSessionId(out long serverUid);
             bool currentIsServer = currentOwner != 0 && serverSessionKnown && currentOwner == serverUid;
             if (currentOwner != 0 && !currentConnected && !serverSessionKnown)
@@ -273,7 +274,7 @@ namespace SkadiNet
 
             if (bestUid == currentOwner) return false;
 
-            if (!TryComputeCurrentOwnerScore(currentOwner, pos, hintedUid, currentConnected, currentIsServer, out float currentScore))
+            if (!TryComputeCurrentOwnerScore(currentOwner, pos, hintedUid, currentOwnerPeer, currentIsServer, out float currentScore))
                 return false;
             if (!IsCandidateBetter(bestScore, currentScore, reason)) return false;
 
@@ -348,26 +349,25 @@ namespace SkadiNet
             long currentOwner,
             Vector3 zdoPosition,
             long hintedUid,
-            bool currentConnected,
+            object currentOwnerPeer,
             bool currentIsServer,
             out float score)
         {
             score = 999f;
-            if (currentOwner == 0 || (!currentConnected && !currentIsServer)) return true;
+            if (currentOwner == 0 || (currentOwnerPeer == null && !currentIsServer)) return true;
             if (currentIsServer)
             {
                 score = EffectiveConfig.ServerFallbackPenaltyMs;
                 return true;
             }
 
-            object peer = FindZdoPeerByUid(currentOwner);
-            if (peer == null || !DungeonLayerFilter.TryGetPeerPosition(peer, out Vector3 refPos)) return false;
+            if (!DungeonLayerFilter.TryGetPeerPosition(currentOwnerPeer, out Vector3 refPos)) return false;
             if (!DungeonLayerFilter.IsOwnershipCandidateAllowed(zdoPosition, refPos))
             {
                 score = 999f;
                 return true;
             }
-            PeerQualityState q = PeerQualityMeter.GetByPeer(peer);
+            PeerQualityState q = PeerQualityMeter.GetByPeer(currentOwnerPeer);
             float distance = Vector3.Distance(zdoPosition, refPos);
             score = ComputeCandidateScore(currentOwner, distance, q, hintedUid);
             return true;
@@ -462,11 +462,6 @@ namespace SkadiNet
         {
             if (state == null || state.CombatTargetUid == 0) return false;
             return Time.realtimeSinceStartupAsDouble - state.CombatTargetHintTime <= Math.Max(0.1f, EffectiveConfig.OwnerHintLifetimeSeconds);
-        }
-
-        private static bool IsUidCurrentlyConnected(long uid)
-        {
-            return FindZdoPeerByUid(uid) != null;
         }
 
         private static object FindZdoPeerByUid(long uid)

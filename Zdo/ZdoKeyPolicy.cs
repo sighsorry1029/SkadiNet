@@ -67,7 +67,7 @@ namespace SkadiNet
                 KnownHashes.Count > 0 &&
                 PlayerLikeHashes.Count > 0 &&
                 ShipLikeHashes.Count > 0 &&
-                HasRequiredExtraDataReaders();
+                ReflectionCache.ZDOExtraDataGetDataMethod != null;
             if (!_ownershipReady)
             {
                 Plugin.Log?.LogWarning("ZDO ownership classification is incomplete; adaptive ownership will fail closed.");
@@ -100,24 +100,33 @@ namespace SkadiNet
                 return;
             }
 
-            if (ClassifyGroup(ReflectionCache.ZDOExtraDataGetFloatsMethod, id, ref playerLike, ref shipLike)) return;
-            if (ClassifyGroup(ReflectionCache.ZDOExtraDataGetVec3sMethod, id, ref playerLike, ref shipLike)) return;
-            if (ClassifyGroup(ReflectionCache.ZDOExtraDataGetQuaternionsMethod, id, ref playerLike, ref shipLike)) return;
-            if (ClassifyGroup(ReflectionCache.ZDOExtraDataGetIntsMethod, id, ref playerLike, ref shipLike)) return;
-            if (ClassifyGroup(ReflectionCache.ZDOExtraDataGetLongsMethod, id, ref playerLike, ref shipLike)) return;
-            if (ClassifyGroup(ReflectionCache.ZDOExtraDataGetStringsMethod, id, ref playerLike, ref shipLike)) return;
-            ClassifyGroup(ReflectionCache.ZDOExtraDataGetByteArraysMethod, id, ref playerLike, ref shipLike);
-        }
-
-        private static bool ClassifyGroup(MethodInfo method, object id, ref bool playerLike, ref bool shipLike)
-        {
-            if (method == null || id == null)
-                return FailClassification(ref playerLike, "missing extra-data reader or ZDO id");
-
             try
             {
-                object list = method.Invoke(null, new[] { id });
-                if (list == null) return false;
+                MethodInfo reader = ReflectionCache.ZDOExtraDataGetDataMethod;
+                if (reader == null)
+                {
+                    FailClassification(ref playerLike, "missing extra-data reader");
+                    return;
+                }
+                // GetData copies all seven groups. Keep the results local to this scan;
+                // the connection output is not an ownership-classification policy.
+                object[] groups = { id, null, null, null, null, null, null, null, null };
+                reader.Invoke(null, groups);
+                for (int i = 1; i <= 7; i++)
+                    if (ClassifyGroup(groups[i], ref playerLike, ref shipLike)) return;
+            }
+            catch (Exception ex)
+            {
+                FailClassification(ref playerLike, ex.Message);
+            }
+        }
+
+        private static bool ClassifyGroup(object list, ref bool playerLike, ref bool shipLike)
+        {
+            try
+            {
+                if (list == null)
+                    return FailClassification(ref playerLike, "missing extra-data group");
                 if (!(list is IEnumerable enumerable))
                     return FailClassification(ref playerLike, $"unexpected extra-data type {list.GetType().FullName}");
 
@@ -140,17 +149,6 @@ namespace SkadiNet
                 return FailClassification(ref playerLike, ex.Message);
             }
             return false;
-        }
-
-        private static bool HasRequiredExtraDataReaders()
-        {
-            return ReflectionCache.ZDOExtraDataGetFloatsMethod != null &&
-                   ReflectionCache.ZDOExtraDataGetVec3sMethod != null &&
-                   ReflectionCache.ZDOExtraDataGetQuaternionsMethod != null &&
-                   ReflectionCache.ZDOExtraDataGetIntsMethod != null &&
-                   ReflectionCache.ZDOExtraDataGetLongsMethod != null &&
-                   ReflectionCache.ZDOExtraDataGetStringsMethod != null &&
-                   ReflectionCache.ZDOExtraDataGetByteArraysMethod != null;
         }
 
         private static bool FailClassification(ref bool playerLike, string reason)

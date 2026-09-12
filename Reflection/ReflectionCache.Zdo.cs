@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 
@@ -50,13 +51,7 @@ namespace SkadiNet
         internal static MethodInfo ZNetSceneIsAreaReadyMethod;
         internal static MethodInfo ZNetSceneInActiveAreaMethod;
         internal static MethodInfo ZoneSystemStartMethod;
-        internal static MethodInfo ZDOExtraDataGetFloatsMethod;
-        internal static MethodInfo ZDOExtraDataGetVec3sMethod;
-        internal static MethodInfo ZDOExtraDataGetQuaternionsMethod;
-        internal static MethodInfo ZDOExtraDataGetIntsMethod;
-        internal static MethodInfo ZDOExtraDataGetLongsMethod;
-        internal static MethodInfo ZDOExtraDataGetStringsMethod;
-        internal static MethodInfo ZDOExtraDataGetByteArraysMethod;
+        internal static MethodInfo ZDOExtraDataGetDataMethod;
 
         private static void InitializeZdoReflection()
         {
@@ -101,12 +96,18 @@ namespace SkadiNet
                 : null;
             ZDOManGetSessionIdMethod = AccessTools.Method(ZDOManType, "GetSessionID", Type.EmptyTypes);
             ZDOManGetZDOMethod = ZDOIDType == null ? null : AccessTools.Method(ZDOManType, "GetZDO", new[] { ZDOIDType });
-            ZDOManFindSectorObjectsMethod = FindMethod(ZDOManType, "FindSectorObjects", 5);
+            Type sectorType = AccessTools.TypeByName("Vector2s");
+            Type simulationDistanceType = AccessTools.TypeByName("SimulationDistance");
+            Type zdoListType = ZDOType == null ? null : typeof(List<>).MakeGenericType(ZDOType);
+            ZDOManFindSectorObjectsMethod = sectorType == null || simulationDistanceType == null || zdoListType == null
+                ? null
+                : AccessTools.Method(ZDOManType, "FindSectorObjects", new[] { sectorType, simulationDistanceType, zdoListType, zdoListType });
             ZDOManCreateSyncListMethod = FindCreateSyncListMethod();
             ZDOManReleaseNearbyZdosMethod = AccessTools.Method(ZDOManType, "ReleaseNearbyZDOS", new[] { typeof(UnityEngine.Vector3), typeof(long) });
             ZNetSceneCreateDestroyObjectsMethod = AccessTools.Method(ZNetSceneType, "CreateDestroyObjects", Type.EmptyTypes);
             ZNetSceneIsAreaReadyMethod = AccessTools.Method(ZNetSceneType, "IsAreaReady", new[] { typeof(UnityEngine.Vector3) });
-            ZNetSceneInActiveAreaMethod = FindInActiveAreaMethod();
+            ZNetSceneInActiveAreaMethod = sectorType == null ? null
+                : AccessTools.Method(ZNetSceneType, "InActiveArea", new[] { typeof(UnityEngine.Vector3), sectorType });
             ZoneSystemStartMethod = AccessTools.Method(ZoneSystemType, "Start", Type.EmptyTypes);
 
             InitializeZdoExtraDataReflection();
@@ -119,33 +120,6 @@ namespace SkadiNet
             if (peerType == null) return null;
             Type listType = typeof(System.Collections.Generic.List<>).MakeGenericType(ZDOType);
             return AccessTools.Method(ZDOManType, "CreateSyncList", new[] { peerType, listType });
-        }
-
-        private static MethodInfo FindInActiveAreaMethod()
-        {
-            if (ZNetSceneType == null) return null;
-            foreach (MethodInfo method in ZNetSceneType.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
-            {
-                ParameterInfo[] parameters = method.GetParameters();
-                if (method.Name == "InActiveArea" && method.ReturnType == typeof(bool) &&
-                    parameters.Length == 3 && parameters[0].ParameterType == parameters[1].ParameterType &&
-                    parameters[2].ParameterType == typeof(int))
-                    return method;
-            }
-            return null;
-        }
-
-        private static MethodInfo FindMethod(Type type, string name, int parameterCount)
-        {
-            if (type == null) return null;
-            MethodInfo result = null;
-            foreach (MethodInfo method in type.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
-            {
-                if (method.Name != name || method.GetParameters().Length != parameterCount) continue;
-                if (result != null) return null;
-                result = method;
-            }
-            return result;
         }
 
         private static MethodInfo FindSendZdosMethod()
@@ -170,15 +144,28 @@ namespace SkadiNet
 
         private static void InitializeZdoExtraDataReflection()
         {
-            if (ZDOExtraDataType == null || ZDOIDType == null) return;
+            ZDOExtraDataGetDataMethod = null;
+            Type connectionType = AccessTools.TypeByName("ZDOConnection");
+            if (ZDOExtraDataType == null || ZDOIDType == null || connectionType == null) return;
 
-            ZDOExtraDataGetFloatsMethod = AccessTools.Method(ZDOExtraDataType, "GetFloats", new[] { ZDOIDType });
-            ZDOExtraDataGetVec3sMethod = AccessTools.Method(ZDOExtraDataType, "GetVec3s", new[] { ZDOIDType });
-            ZDOExtraDataGetQuaternionsMethod = AccessTools.Method(ZDOExtraDataType, "GetQuaternions", new[] { ZDOIDType });
-            ZDOExtraDataGetIntsMethod = AccessTools.Method(ZDOExtraDataType, "GetInts", new[] { ZDOIDType });
-            ZDOExtraDataGetLongsMethod = AccessTools.Method(ZDOExtraDataType, "GetLongs", new[] { ZDOIDType });
-            ZDOExtraDataGetStringsMethod = AccessTools.Method(ZDOExtraDataType, "GetStrings", new[] { ZDOIDType });
-            ZDOExtraDataGetByteArraysMethod = AccessTools.Method(ZDOExtraDataType, "GetByteArrays", new[] { ZDOIDType });
+            MethodInfo method = ZDOExtraDataType.GetMethod("GetData", BindingFlags.Public | BindingFlags.Static,
+                null, new[]
+                {
+                    ZDOIDType,
+                    typeof(List<KeyValuePair<int, float>>).MakeByRefType(),
+                    typeof(List<KeyValuePair<int, UnityEngine.Vector3>>).MakeByRefType(),
+                    typeof(List<KeyValuePair<int, UnityEngine.Quaternion>>).MakeByRefType(),
+                    typeof(List<KeyValuePair<int, int>>).MakeByRefType(),
+                    typeof(List<KeyValuePair<int, long>>).MakeByRefType(),
+                    typeof(List<KeyValuePair<int, string>>).MakeByRefType(),
+                    typeof(List<KeyValuePair<int, byte[]>>).MakeByRefType(),
+                    connectionType.MakeByRefType()
+                }, null);
+            if (method == null || method.ReturnType != typeof(void)) return;
+            ParameterInfo[] parameters = method.GetParameters();
+            for (int i = 1; i < parameters.Length; i++)
+                if (!parameters[i].IsOut) return;
+            ZDOExtraDataGetDataMethod = method;
         }
     }
 }

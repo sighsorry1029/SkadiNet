@@ -6,8 +6,8 @@ namespace SkadiNet
 {
     internal static partial class ReflectionCache
     {
-        internal static readonly Guid VerifiedClientValheimMvid = new Guid("e4cfc702-61ab-46d1-9f39-cc2deb9bc839");
-        internal static readonly Guid VerifiedDedicatedValheimMvid = new Guid("c366779d-f99d-449d-a9e1-6b4e0a4d1800");
+        internal static readonly Guid VerifiedClientValheimMvid = new Guid("db11c804-ebef-403d-8e77-ac219f14bf46");
+        internal static readonly Guid VerifiedDedicatedValheimMvid = new Guid("4adf31c5-dea4-4825-ae0d-669148c51b19");
 
         private static readonly Dictionary<Type, Dictionary<string, FieldInfo>> FieldCache = new Dictionary<Type, Dictionary<string, FieldInfo>>();
         private static readonly Dictionary<Type, PropertyInfo> KeyPropertiesByType = new Dictionary<Type, PropertyInfo>();

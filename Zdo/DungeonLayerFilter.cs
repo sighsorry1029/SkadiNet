@@ -813,6 +813,9 @@ namespace SkadiNet
     [HarmonyPatch]
     internal static class DungeonLayerReleaseNearbyZdosPatch
     {
+        // Both verified 1.0.7 builds keep the current ZDO here; slot 3 is now the enumerator.
+        private const int CurrentZdoLocal = 4;
+
         [HarmonyPrepare]
         private static bool Prepare()
         {
@@ -821,8 +824,8 @@ namespace SkadiNet
             MethodBody body = target?.GetMethodBody();
             return DungeonLayerFilter.IsSupportedTarget(target) &&
                    ReflectionCache.ZNetSceneInActiveAreaMethod != null &&
-                   body != null && body.LocalVariables.Count > 3 &&
-                   body.LocalVariables[3].LocalType == ReflectionCache.ZDOType;
+                   body != null && body.LocalVariables.Count > CurrentZdoLocal &&
+                   body.LocalVariables[CurrentZdoLocal].LocalType == ReflectionCache.ZDOType;
         }
 
         private static MethodBase TargetMethod() => ReflectionCache.ZDOManReleaseNearbyZdosMethod;
@@ -857,7 +860,7 @@ namespace SkadiNet
                 {
                     codes.InsertRange(calls[i] + 1, new[]
                     {
-                        new CodeInstruction(OpCodes.Ldloc_3),
+                        new CodeInstruction(OpCodes.Ldloc_S, (byte)CurrentZdoLocal),
                         new CodeInstruction(OpCodes.Ldarg_1),
                         new CodeInstruction(OpCodes.Ldarg_2),
                         new CodeInstruction(OpCodes.Call, sameLayer),

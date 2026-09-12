@@ -12,6 +12,8 @@
     <Nullable>disable</Nullable>
     <Optimize>true</Optimize>
     <DebugType>portable</DebugType>
+    <!-- Analysis snapshots must not override explicit HintPath references. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);artifacts/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(VALHEIM_DIR)' == '' and Exists('C:\Program Files (x86)\Steam\steamapps\common\Valheim\BepInEx\core\BepInEx.dll')">
@@ -48,6 +50,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Remove="tests\**\*.cs" />
     <PackageReference Include="ILRepack.Lib.MSBuild.Task" Version="2.0.44.2" PrivateAssets="all" />
     <Reference Include="System.IO.Compression" />
     <Reference Include="ServerSync">

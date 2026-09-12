@@ -13,6 +13,8 @@ namespace SkadiNet
         private static Func<object, object> _peerCharacterIdGetter;
         private static Func<object, Vector3> _znetReferencePositionGetter;
         private static Func<object, object> _rpcSocketGetter;
+        private static Func<object, bool> _znetIsServer;
+        private static Func<object, bool> _znetIsDedicated;
 
         internal static void Initialize()
         {
@@ -22,6 +24,8 @@ namespace SkadiNet
             _peerCharacterIdGetter = ReflectionDelegateFactory.BoxedFieldGetter(ReflectionCache.PeerCharacterIdField);
             _znetReferencePositionGetter = ReflectionDelegateFactory.Vector3InstanceMethod(ReflectionCache.ZNetGetReferencePositionMethod);
             _rpcSocketGetter = ReflectionDelegateFactory.BoxedInstanceMethod(ReflectionCache.ZRpcGetSocketMethod);
+            _znetIsServer = ReflectionDelegateFactory.BooleanInstanceMethod(ReflectionCache.ZNetIsServerMethod);
+            _znetIsDedicated = ReflectionDelegateFactory.BooleanInstanceMethod(ReflectionCache.ZNetIsDedicatedMethod);
         }
 
         internal static object ZNetInstance => ReflectionCache.ZNetInstanceField?.GetValue(null);
@@ -32,6 +36,11 @@ namespace SkadiNet
             {
                 object znet = ZNetInstance;
                 if (znet == null || ReflectionCache.ZNetIsServerMethod == null) return false;
+                if (_znetIsServer != null)
+                {
+                    try { return _znetIsServer(znet); }
+                    catch { }
+                }
                 return (bool)ReflectionCache.ZNetIsServerMethod.Invoke(znet, null);
             }
             catch { return false; }
@@ -43,6 +52,11 @@ namespace SkadiNet
             {
                 object znet = ZNetInstance;
                 if (znet == null || ReflectionCache.ZNetIsDedicatedMethod == null) return false;
+                if (_znetIsDedicated != null)
+                {
+                    try { return _znetIsDedicated(znet); }
+                    catch { }
+                }
                 return (bool)ReflectionCache.ZNetIsDedicatedMethod.Invoke(znet, null);
             }
             catch { return false; }

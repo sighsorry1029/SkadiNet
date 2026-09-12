@@ -45,6 +45,8 @@ internal static class Program
             Check((bool)Policy.GetProperty("OwnershipReady", All).GetValue(null), "ownership ready");
             foreach (string field in new[] { "ZDOExtraDataGetDataMethod", "ZDOManFindSectorObjectsMethod", "ZNetSceneInActiveAreaMethod", "SendZDOsMethod", "ZDOSetOwnerMethod", "ZNetOnNewConnectionMethod" })
                 Check(Cache.GetField(field, All).GetValue(null) != null, field);
+            foreach (string field in new[] { "_znetIsServer", "_znetIsDedicated" })
+                Check(ModType("NetReflection").GetField(field, All).GetValue(null) != null, field);
             Classification();
             Dungeon(args.Contains("--approved"));
             Codec();

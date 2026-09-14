@@ -1,4 +1,4 @@
-# Valheim 1.0.7 compatibility checks
+# Valheim 1.0.7 and 1.0.12 compatibility checks
 
 The product remains net48. This net48 console harness loads an existing merged SkadiNet
 DLL, original game managed assemblies, and the installed BepInEx/Harmony dependencies.
@@ -13,12 +13,18 @@ dotnet build SkadiNet.sln -c Debug -p:DeployToGame=true
 dotnet build tests/Compatibility/Compatibility.csproj -c Debug
 $refs = 'C:\Users\blizz\.codex\references\valheim\snapshots'
 $core = 'C:\Program Files (x86)\Steam\steamapps\common\Valheim\BepInEx\core'
-$client = "$refs\client-b25185596-windows-x64-20260909T131109Z"
-$server = "$refs\dedicated-server-b25185644-windows-x64-20260909T131109Z"
-& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$client\original\valheim_Data\Managed" $core --approved
-& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$server\original\valheim_server_Data\Managed" $core --approved
-& tests/Compatibility/Verify-OriginalMetadata.ps1 "$client\derived\ilspy-9.1.0.7988-r1\assemblies\assembly_valheim\metadata.jsonl"
-& tests/Compatibility/Verify-OriginalMetadata.ps1 "$server\derived\ilspy-9.1.0.7988-r1\assemblies\assembly_valheim\metadata.jsonl"
+$client107 = "$refs\client-b25185596-windows-x64-20260909T131109Z"
+$server107 = "$refs\dedicated-server-b25185644-windows-x64-20260909T131109Z"
+$client1012 = "$refs\client-b25253764-windows-x64-20260911T154617Z"
+$server1012 = "$refs\dedicated-server-b25253791-windows-x64-20260912T115223Z"
+& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$client107\original\valheim_Data\Managed" $core --approved
+& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$server107\original\valheim_server_Data\Managed" $core --approved
+& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$client1012\original\valheim_Data\Managed" $core --approved
+& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$server1012\original\valheim_server_Data\Managed" $core --approved
+& tests/Compatibility/Verify-OriginalMetadata.ps1 "$client107\derived\ilspy-9.1.0.7988-r1\assemblies\assembly_valheim\metadata.jsonl"
+& tests/Compatibility/Verify-OriginalMetadata.ps1 "$server107\derived\ilspy-9.1.0.7988-r1\assemblies\assembly_valheim\metadata.jsonl"
+& tests/Compatibility/Verify-OriginalMetadata.ps1 "$client1012\derived\ilspy-9.1.0.7988-r1\assemblies\assembly_valheim\metadata.jsonl"
+& tests/Compatibility/Verify-OriginalMetadata.ps1 "$server1012\derived\ilspy-9.1.0.7988-r1\assemblies\assembly_valheim\metadata.jsonl"
 ```
 
 Coverage: seven actual GetData groups, player/ship/ordinary keys, empty and invalid data,
@@ -31,10 +37,10 @@ Data fixtures are inserted into isolated original ZDOExtraData storage, bypassin
 constructors and Pool<T>.Create. The original public GetData and actual mod classifier
 execute unchanged. This is not a test of gameplay creation or ownership transfer.
 
-Desktop CLR cannot load the 1.0.7 Player class because its interfaces use default
+Desktop CLR cannot load the original Player classes because their interfaces use default
 implementations. Consequently CreateDestroyObjects/IsAreaReady Prepare are explicitly
 reported as NOT EXECUTED. Their original fields, methods and access levels are covered
-by the 11-contract metadata check, not by an equivalent runtime substitute. On desktop
+by the 12-contract metadata check, not by an equivalent runtime substitute. On desktop
 CLR, AccessTools can fall back to Version.Player after failing to load Player; its
 implementation prefers a full-name match first, so that observation is not evidence
 of the same failure in Unity Mono. No product Player lookup change was made.
@@ -43,6 +49,18 @@ The dedicated original Pool<T> also depends on a Mono netstandard facade that de
 CLR cannot execute. Loading these originals under desktop CLR or passing an IL test
 does not establish Unity/Mono runtime compatibility. No game DLL was publicized,
 rewritten, or replaced to make the harness pass.
+
+## Recorded result, 2026-09-15
+
+- Product 1.1.5 Release build: 0 warnings/errors; final ILRepack output packaged.
+- The original 1.0.7 and 1.0.12 client and dedicated-server targets passed 74
+  assertions and 12 original metadata contracts per target. The two Prepare
+  limitations above remain.
+- The 1.0.12 MVID approval is limited to the reviewed dungeon-layer Harmony targets
+  and supporting fields. It does not extend the ServerSync 1.0.7 baseline or prove
+  complete 1.0.12 game/runtime compatibility.
+- Final Release mod SHA-256:
+  `9318328FE8294E8498916C8046673F1E9EDF3DB7FE95AB66FE236A6F697D92CE`.
 
 ## Recorded result, 2026-09-10
 

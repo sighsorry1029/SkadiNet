@@ -102,7 +102,7 @@ namespace SkadiNet
 
             if (!PatchTargetsReady)
             {
-                Plugin.Log.LogWarning("Dungeon layer filtering disabled because the current Valheim methods did not match the verified build.");
+                Plugin.Log.LogWarning("Dungeon layer filtering disabled because the current Valheim build does not match a verified dungeon-layer patch contract.");
                 return;
             }
 
@@ -114,7 +114,9 @@ namespace SkadiNet
             if (target == null) return false;
             Guid mvid = target.Module.ModuleVersionId;
             return mvid == ReflectionCache.VerifiedClientValheimMvid ||
-                   mvid == ReflectionCache.VerifiedDedicatedValheimMvid;
+                   mvid == ReflectionCache.VerifiedDedicatedValheimMvid ||
+                   mvid == ReflectionCache.VerifiedClientValheim1012Mvid ||
+                   mvid == ReflectionCache.VerifiedDedicatedValheim1012Mvid;
         }
 
         internal static void MarkServerPatch(bool ready)
@@ -813,7 +815,7 @@ namespace SkadiNet
     [HarmonyPatch]
     internal static class DungeonLayerReleaseNearbyZdosPatch
     {
-        // Both verified 1.0.7 builds keep the current ZDO here; slot 3 is now the enumerator.
+        // All verified 1.0.7 and 1.0.12 builds keep the current ZDO here; slot 3 is the enumerator.
         private const int CurrentZdoLocal = 4;
 
         [HarmonyPrepare]

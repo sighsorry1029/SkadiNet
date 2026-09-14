@@ -1,5 +1,6 @@
 | `Version` | `Update Notes`                 |
 |-----------|--------------------------------|
+| 1.1.5     | - Restored dungeon-layer filtering on verified Valheim 1.0.12 client and dedicated-server builds by extending the guarded MVID allowlist, while retaining 1.0.7 support and clarifying the unsupported-build warning |
 | 1.1.4     | - Centralized shared Harmony target resolution, removed a duplicate ownership peer lookup, and cached repeated ZNet role and ZPackage reader calls while preserving configuration, network wire formats, and ownership policy |
 | 1.1.3     | - Added Valheim 1.0.7 compatibility for adaptive ownership and dungeon-layer patches, updated the embedded ServerSync connection/configuration path, required BepInExPack 5.4.2350, and prevented analysis DLLs from overriding the pinned build dependency |
 | 1.1.2     | - Reduced unnecessary packet copying before compression and temporary ownership-candidate allocations; simplified ping bookkeeping, reflection key caching, and dungeon-layer state resets while preserving existing settings and wire protocols |

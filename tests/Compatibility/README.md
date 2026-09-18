@@ -1,4 +1,4 @@
-# Valheim 1.0.7 and 1.0.12 compatibility checks
+# Valheim dungeon-layer contract compatibility checks
 
 The product remains net48. This net48 console harness loads an existing merged SkadiNet
 DLL, original game managed assemblies, and the installed BepInEx/Harmony dependencies.
@@ -17,21 +17,34 @@ $client107 = "$refs\client-b25185596-windows-x64-20260909T131109Z"
 $server107 = "$refs\dedicated-server-b25185644-windows-x64-20260909T131109Z"
 $client1012 = "$refs\client-b25253764-windows-x64-20260911T154617Z"
 $server1012 = "$refs\dedicated-server-b25253791-windows-x64-20260912T115223Z"
-& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$client107\original\valheim_Data\Managed" $core --approved
-& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$server107\original\valheim_server_Data\Managed" $core --approved
-& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$client1012\original\valheim_Data\Managed" $core --approved
-& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$server1012\original\valheim_server_Data\Managed" $core --approved
+$client1014 = "$refs\client-b25364265-windows-x64-20260917T122143Z"
+$server1014 = "$refs\dedicated-server-b25364309-windows-x64-20260917T122143Z-depot-restored"
+$client1015 = "$refs\client-b25390630-windows-x64-20260918T131715Z"
+& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$client107\original\valheim_Data\Managed" $core
+& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$server107\original\valheim_server_Data\Managed" $core
+& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$client1012\original\valheim_Data\Managed" $core
+& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$server1012\original\valheim_server_Data\Managed" $core
+& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$client1014\original\valheim_Data\Managed" $core
+& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$server1014\original\valheim_server_Data\Managed" $core
+& tests/Compatibility/bin/Debug/net48/Compatibility.exe bin/Debug/net48/SkadiNet.dll "$client1015\original\valheim_Data\Managed" $core
 & tests/Compatibility/Verify-OriginalMetadata.ps1 "$client107\derived\ilspy-9.1.0.7988-r1\assemblies\assembly_valheim\metadata.jsonl"
 & tests/Compatibility/Verify-OriginalMetadata.ps1 "$server107\derived\ilspy-9.1.0.7988-r1\assemblies\assembly_valheim\metadata.jsonl"
 & tests/Compatibility/Verify-OriginalMetadata.ps1 "$client1012\derived\ilspy-9.1.0.7988-r1\assemblies\assembly_valheim\metadata.jsonl"
 & tests/Compatibility/Verify-OriginalMetadata.ps1 "$server1012\derived\ilspy-9.1.0.7988-r1\assemblies\assembly_valheim\metadata.jsonl"
+& tests/Compatibility/Verify-OriginalMetadata.ps1 "$client1014\derived\ilspy-9.1.0.7988-r1\assemblies\assembly_valheim\metadata.jsonl"
+& tests/Compatibility/Verify-OriginalMetadata.ps1 "$server1014\derived\ilspy-9.1.0.7988-r1\assemblies\assembly_valheim\metadata.jsonl"
+& tests/Compatibility/Verify-OriginalMetadata.ps1 "$client1015\derived\ilspy-9.1.0.7988-r1\assemblies\assembly_valheim\metadata.jsonl"
 ```
 
 Coverage: seven actual GetData groups, player/ship/ordinary keys, empty and invalid data,
 lost-reader fail-closed behavior, critical/unknown payload keys, four actual offline
 transpilers with missing-anchor rollback, force-send ordering, current ZDO local index,
-MVID rejection, three executable Prepare paths, shutdown, compression roundtrip,
+target declaration/body checks, missing-field rollback, three executable Prepare paths,
+shutdown, compression roundtrip,
 small/duplicate/uncompressed packets, invalid headers and position restoration.
+
+The reported MVID identifies the loaded original assembly. It is diagnostic output and
+is not an allowlist: patch eligibility is decided by the per-target structural checks.
 
 Data fixtures are inserted into isolated original ZDOExtraData storage, bypassing game
 constructors and Pool<T>.Create. The original public GetData and actual mod classifier
@@ -49,6 +62,19 @@ The dedicated original Pool<T> also depends on a Mono netstandard facade that de
 CLR cannot execute. Loading these originals under desktop CLR or passing an IL test
 does not establish Unity/Mono runtime compatibility. No game DLL was publicized,
 rewritten, or replaced to make the harness pass.
+
+## Recorded result, 2026-09-18
+
+- Product 1.1.6 Release build: 0 warnings/errors; final ILRepack output packaged.
+- The original 1.0.7 and 1.0.12 client/server, 1.0.14 client/server, and 1.0.15
+  client targets passed 77 assertions and 12 original metadata contracts each.
+- The installed dedicated server remains build 25364309 (1.0.14), with target build
+  25390671 pending, so a 1.0.15 dedicated-server original was not available to test.
+- The MVID allowlist was replaced with exact target, return type, field, called-method,
+  branch, local-variable, and IL-anchor checks. A failed contract retains vanilla IL
+  and disables dungeon-layer negotiation.
+- Final Release mod SHA-256:
+  `7A419144FD8FC38CFB521D0479628236BA9D847D708F3EAE94632CF8F579EAD9`.
 
 ## Recorded result, 2026-09-15
 

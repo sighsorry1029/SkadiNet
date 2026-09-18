@@ -46,10 +46,15 @@ namespace SkadiNet
         internal static MethodInfo ZDOManGetZDOMethod;
         internal static MethodInfo ZDOManFindSectorObjectsMethod;
         internal static MethodInfo ZDOManCreateSyncListMethod;
+        internal static MethodInfo ZDOManServerSortSendZdosMethod;
+        internal static MethodInfo ZDOManAddForceSendZdosMethod;
         internal static MethodInfo ZDOManReleaseNearbyZdosMethod;
         internal static MethodInfo ZNetSceneCreateDestroyObjectsMethod;
+        internal static MethodInfo ZNetSceneCreateObjectsMethod;
+        internal static MethodInfo ZNetSceneRemoveObjectsMethod;
         internal static MethodInfo ZNetSceneIsAreaReadyMethod;
         internal static MethodInfo ZNetSceneInActiveAreaMethod;
+        internal static MethodInfo ZdoListGetEnumeratorMethod;
         internal static MethodInfo ZoneSystemStartMethod;
         internal static MethodInfo ZDOExtraDataGetDataMethod;
 
@@ -103,11 +108,27 @@ namespace SkadiNet
                 ? null
                 : AccessTools.Method(ZDOManType, "FindSectorObjects", new[] { sectorType, simulationDistanceType, zdoListType, zdoListType });
             ZDOManCreateSyncListMethod = FindCreateSyncListMethod();
+            Type peerType = ZDOManType?.GetNestedType("ZDOPeer", BindingFlags.Public | BindingFlags.NonPublic);
+            ZDOManServerSortSendZdosMethod = peerType == null || zdoListType == null
+                ? null
+                : AccessTools.Method(ZDOManType, "ServerSortSendZDOS", new[] { zdoListType, typeof(UnityEngine.Vector3), peerType });
+            ZDOManAddForceSendZdosMethod = peerType == null || zdoListType == null
+                ? null
+                : AccessTools.Method(ZDOManType, "AddForceSendZdos", new[] { peerType, zdoListType });
             ZDOManReleaseNearbyZdosMethod = AccessTools.Method(ZDOManType, "ReleaseNearbyZDOS", new[] { typeof(UnityEngine.Vector3), typeof(long) });
             ZNetSceneCreateDestroyObjectsMethod = AccessTools.Method(ZNetSceneType, "CreateDestroyObjects", Type.EmptyTypes);
+            ZNetSceneCreateObjectsMethod = zdoListType == null
+                ? null
+                : AccessTools.Method(ZNetSceneType, "CreateObjects", new[] { zdoListType, zdoListType });
+            ZNetSceneRemoveObjectsMethod = zdoListType == null
+                ? null
+                : AccessTools.Method(ZNetSceneType, "RemoveObjects", new[] { zdoListType, zdoListType });
             ZNetSceneIsAreaReadyMethod = AccessTools.Method(ZNetSceneType, "IsAreaReady", new[] { typeof(UnityEngine.Vector3) });
             ZNetSceneInActiveAreaMethod = sectorType == null ? null
                 : AccessTools.Method(ZNetSceneType, "InActiveArea", new[] { typeof(UnityEngine.Vector3), sectorType });
+            ZdoListGetEnumeratorMethod = zdoListType == null
+                ? null
+                : AccessTools.Method(zdoListType, "GetEnumerator", Type.EmptyTypes);
             ZoneSystemStartMethod = AccessTools.Method(ZoneSystemType, "Start", Type.EmptyTypes);
 
             InitializeZdoExtraDataReflection();

@@ -21,7 +21,7 @@ internal static class Program
 
     private static int Main(string[] args)
     {
-        if (args.Length < 3) { Console.Error.WriteLine("Compatibility <SkadiNet.dll> <original Managed> <BepInEx core> [--approved]"); return 2; }
+        if (args.Length < 3) { Console.Error.WriteLine("Compatibility <SkadiNet.dll> <original Managed> <BepInEx core>"); return 2; }
         managed = Path.GetFullPath(args[1]); core = Path.GetFullPath(args[2]);
         AppDomain.CurrentDomain.AssemblyResolve += Resolve;
         try
@@ -48,7 +48,7 @@ internal static class Program
             foreach (string field in new[] { "_znetIsServer", "_znetIsDedicated" })
                 Check(ModType("NetReflection").GetField(field, All).GetValue(null) != null, field);
             Classification();
-            Dungeon(args.Contains("--approved"));
+            Dungeon();
             Codec();
             Console.WriteLine("PASS: " + checks + " assertions; MVID=" + game.ManifestModule.ModuleVersionId);
             using (var sha = SHA256.Create()) Console.WriteLine("Mod SHA256=" + BitConverter.ToString(sha.ComputeHash(File.ReadAllBytes(args[0]))).Replace("-", ""));
@@ -136,11 +136,11 @@ internal static class Program
         Check((bool)Call(Policy, "ShouldNeverCull", unknown), "unknown key protected");
     }
 
-    private static void Dungeon(bool approved)
+    private static void Dungeon()
     {
         Call(Layer, "Initialize");
-        if (approved) Check((bool)Call(Layer, "IsSupportedTarget", Binding("ZDOManCreateSyncListMethod")), "approved MVID");
-        Check(!(bool)Call(Layer, "IsSupportedTarget", Policy.GetMethod("ClassifyOwnership", All)), "foreign MVID rejected");
+        Check((bool)Call(Layer, "HasPatchableBody", Binding("ZDOManCreateSyncListMethod"), Cache.GetField("ZDOManType", All).GetValue(null), typeof(void)), "game target body");
+        Check(!(bool)Call(Layer, "HasPatchableBody", Policy.GetMethod("ClassifyOwnership", All), Cache.GetField("ZDOManType", All).GetValue(null), typeof(void)), "foreign declaring type rejected");
         var read = harmony.GetType("HarmonyLib.PatchProcessor").GetMethod("GetOriginalInstructions", new[] { typeof(MethodBase), typeof(ILGenerator) });
         var codeType = harmony.GetType("HarmonyLib.CodeInstruction");
         var operand = codeType.GetField("operand");
@@ -158,7 +158,7 @@ internal static class Program
             MethodInfo target = Binding(item[1]);
             // Desktop CLR cannot load the game's Player class (default interface methods).
             // Those two Prepare paths are explicitly outside this executable harness.
-            if (approved && (item[0] == "DungeonLayerCreateSyncListPatch" || item[0] == "DungeonLayerReleaseNearbyZdosPatch"))
+            if (item[0] == "DungeonLayerCreateSyncListPatch" || item[0] == "DungeonLayerReleaseNearbyZdosPatch")
             {
                 bool ready = (bool)Call(patch, "Prepare");
                 if (!ready)
@@ -166,7 +166,7 @@ internal static class Program
                         Console.WriteLine(field + "=" + Cache.GetField(field, All).GetValue(null));
                 Check(ready, item[0] + " Prepare");
             }
-            else if (approved) Console.WriteLine("NOT EXECUTED: " + item[0] + " Prepare requires Unity Mono Player type; verify original metadata and in-game installation.");
+            else Console.WriteLine("NOT EXECUTED: " + item[0] + " Prepare requires Unity Mono Player type; verify original metadata and in-game installation.");
             object original = read.Invoke(null, new object[] { target, null });
             object[] output = ((IEnumerable)Call(patch, "Transpiler", original)).Cast<object>().ToArray();
             bool ownership = item[2] == "IsSameOwnershipLayer";
@@ -189,8 +189,17 @@ internal static class Program
             foreach (object c in (IEnumerable)original) if (called(c) != (ownership ? "InActiveArea" : "FindSectorObjects")) damaged.Add(c);
             object[] fallback = ((IEnumerable)Call(patch, "Transpiler", damaged)).Cast<object>().ToArray();
             Check(fallback.Length == damaged.Count && fallback.Select((c, i) => ReferenceEquals(c, damaged[i])).All(v => v), item[0] + " missing-anchor rollback");
+            if (!ownership)
+            {
+                string requiredField = item[0] == "DungeonLayerCreateSyncListPatch" ? "m_tempSectorObjects" : "m_tempCurrentObjects";
+                var damagedFields = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(codeType));
+                foreach (object c in (IEnumerable)original)
+                    if (!((operand.GetValue(c) as FieldInfo)?.Name == requiredField)) damagedFields.Add(c);
+                object[] fieldFallback = ((IEnumerable)Call(patch, "Transpiler", damagedFields)).Cast<object>().ToArray();
+                Check(fieldFallback.Length == damagedFields.Count && fieldFallback.Select((c, i) => ReferenceEquals(c, damagedFields[i])).All(v => v), item[0] + " missing-field rollback");
+            }
         }
-        if (approved) Check((bool)Call(ModType("DungeonLayerPrefabPolicyPatch"), "Prepare"), "prefab policy Prepare");
+        Check((bool)Call(ModType("DungeonLayerPrefabPolicyPatch"), "Prepare"), "prefab policy Prepare");
         Call(Layer, "Shutdown");
         Check(!(bool)Layer.GetField("_active", All).GetValue(null), "shutdown disables filtering");
     }

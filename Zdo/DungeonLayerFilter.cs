@@ -102,21 +102,27 @@ namespace SkadiNet
 
             if (!PatchTargetsReady)
             {
-                Plugin.Log.LogWarning("Dungeon layer filtering disabled because the current Valheim build does not match a verified dungeon-layer patch contract.");
+                Plugin.Log.LogWarning("Dungeon layer filtering disabled because required Valheim methods, fields, or IL anchors did not match the dungeon-layer patch contract.");
                 return;
             }
 
             Plugin.Log.LogInfo("Dungeon layer filtering is enabled; prefab policies will activate when the world scene is ready.");
         }
 
-        internal static bool IsSupportedTarget(MethodBase target)
+        internal static bool HasPatchableBody(MethodBase target, Type expectedDeclaringType, Type expectedReturnType)
         {
-            if (target == null) return false;
-            Guid mvid = target.Module.ModuleVersionId;
-            return mvid == ReflectionCache.VerifiedClientValheimMvid ||
-                   mvid == ReflectionCache.VerifiedDedicatedValheimMvid ||
-                   mvid == ReflectionCache.VerifiedClientValheim1012Mvid ||
-                   mvid == ReflectionCache.VerifiedDedicatedValheim1012Mvid;
+            if (!(target is MethodInfo method) || expectedDeclaringType == null || expectedReturnType == null ||
+                method.DeclaringType != expectedDeclaringType || method.IsStatic || method.ReturnType != expectedReturnType)
+                return false;
+
+            try
+            {
+                return target.GetMethodBody() != null;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         internal static void MarkServerPatch(bool ready)
@@ -291,12 +297,26 @@ namespace SkadiNet
 
         internal static bool TeleportFloorGuardTargetsReady =>
             ReflectionCache.PlayerLocalPlayerField != null &&
+            ReflectionCache.PlayerLocalPlayerField.IsStatic &&
+            ReflectionCache.PlayerLocalPlayerField.FieldType == ReflectionCache.PlayerType &&
             _playerIsTeleportingMethod != null &&
+            !_playerIsTeleportingMethod.IsStatic &&
+            _playerIsTeleportingMethod.ReturnType == typeof(bool) &&
             _playerTeleportFromPositionField != null &&
+            !_playerTeleportFromPositionField.IsStatic &&
+            _playerTeleportFromPositionField.FieldType == typeof(Vector3) &&
             _playerTeleportTargetPositionField != null &&
+            !_playerTeleportTargetPositionField.IsStatic &&
+            _playerTeleportTargetPositionField.FieldType == typeof(Vector3) &&
             _playerDistantTeleportField != null &&
+            !_playerDistantTeleportField.IsStatic &&
+            _playerDistantTeleportField.FieldType == typeof(bool) &&
             _zoneSystemInstanceGetter != null &&
-            _zoneSystemFindFloorMethod != null;
+            _zoneSystemInstanceGetter.IsStatic &&
+            _zoneSystemInstanceGetter.ReturnType == ReflectionCache.ZoneSystemType &&
+            _zoneSystemFindFloorMethod != null &&
+            !_zoneSystemFindFloorMethod.IsStatic &&
+            _zoneSystemFindFloorMethod.ReturnType == typeof(bool);
 
         internal static void PrioritizeAlwaysSend(object peer, IList objects)
         {
@@ -398,12 +418,12 @@ namespace SkadiNet
             return found;
         }
 
-        internal static int FindCallByName(IList<CodeInstruction> codes, string name, int startIndex)
+        internal static int FindCall(IList<CodeInstruction> codes, MethodInfo method, int startIndex)
         {
-            if (codes == null) return -1;
+            if (codes == null || method == null) return -1;
             for (int i = Math.Max(0, startIndex); i < codes.Count; i++)
             {
-                if (codes[i].operand is MethodBase method && method.Name == name)
+                if (Calls(codes[i], method))
                     return i;
             }
             return -1;
@@ -412,6 +432,19 @@ namespace SkadiNet
         internal static bool Calls(CodeInstruction code, MethodInfo method)
         {
             return code != null && method != null && code.operand is MethodInfo called && called == method;
+        }
+
+        internal static bool LoadsInstanceListFieldBefore(IList<CodeInstruction> codes, int callIndex, FieldInfo field, Type expectedDeclaringType)
+        {
+            if (codes == null || callIndex < 0 || field == null || field.IsStatic ||
+                field.DeclaringType != expectedDeclaringType || !typeof(IList).IsAssignableFrom(field.FieldType))
+                return false;
+
+            for (int i = Math.Max(0, callIndex - 12); i < callIndex; i++)
+                if (codes[i].opcode == OpCodes.Ldfld && codes[i].operand is FieldInfo loaded && loaded == field)
+                    return true;
+
+            return false;
         }
 
         internal static bool SafeToInsertAfter(IList<CodeInstruction> codes, int index)
@@ -638,9 +671,11 @@ namespace SkadiNet
         {
             DungeonLayerFilter.MarkServerPatch(false);
             MethodBase target = TargetMethod();
-            return DungeonLayerFilter.IsSupportedTarget(target) &&
+            return DungeonLayerFilter.HasPatchableBody(target, ReflectionCache.ZDOManType, typeof(void)) &&
                    ReflectionCache.ZDOManTempSectorObjectsField != null &&
-                   ReflectionCache.ZDOManTempToSyncDistantField != null;
+                   ReflectionCache.ZDOManTempToSyncDistantField != null &&
+                   ReflectionCache.ZDOManServerSortSendZdosMethod != null &&
+                   ReflectionCache.ZDOManAddForceSendZdosMethod != null;
         }
 
         private static MethodBase TargetMethod() => ReflectionCache.ZDOManCreateSyncListMethod;
@@ -652,17 +687,17 @@ namespace SkadiNet
             try
             {
                 int find = DungeonLayerFilter.FindUniqueCall(codes, ReflectionCache.ZDOManFindSectorObjectsMethod);
-                int sort = DungeonLayerFilter.FindCallByName(codes, "ServerSortSendZDOS", find + 1);
+                int sort = DungeonLayerFilter.FindCall(codes, ReflectionCache.ZDOManServerSortSendZdosMethod, find + 1);
                 // Keep vanilla's later ForceSendZDO path as an explicit priority/safety override.
-                int force = DungeonLayerFilter.FindCallByName(codes, "AddForceSendZdos", sort + 1);
+                int force = DungeonLayerFilter.FindCall(codes, ReflectionCache.ZDOManAddForceSendZdosMethod, sort + 1);
                 MethodInfo filter = AccessTools.Method(typeof(DungeonLayerFilter), nameof(DungeonLayerFilter.FilterServerCandidates));
                 MethodInfo prioritize = AccessTools.Method(typeof(DungeonLayerFilter), nameof(DungeonLayerFilter.PrioritizeAlwaysSend));
 
                 if (find < 0 || sort <= find || force <= sort || filter == null || prioritize == null ||
                     !DungeonLayerFilter.SafeToInsertAfter(codes, find) ||
                     !DungeonLayerFilter.SafeToInsertAfter(codes, sort) ||
-                    !typeof(IList).IsAssignableFrom(ReflectionCache.ZDOManTempSectorObjectsField.FieldType) ||
-                    !typeof(IList).IsAssignableFrom(ReflectionCache.ZDOManTempToSyncDistantField.FieldType))
+                    !DungeonLayerFilter.LoadsInstanceListFieldBefore(codes, find, ReflectionCache.ZDOManTempSectorObjectsField, ReflectionCache.ZDOManType) ||
+                    !DungeonLayerFilter.LoadsInstanceListFieldBefore(codes, find, ReflectionCache.ZDOManTempToSyncDistantField, ReflectionCache.ZDOManType))
                     return Skip(original, "CreateSyncList anchors changed");
 
                 codes.InsertRange(sort + 1, new[]
@@ -705,10 +740,14 @@ namespace SkadiNet
         {
             DungeonLayerFilter.MarkClientPatch(false);
             MethodBase target = TargetMethod();
-            return DungeonLayerFilter.IsSupportedTarget(target) &&
+            return DungeonLayerFilter.HasPatchableBody(target, ReflectionCache.ZNetSceneType, typeof(void)) &&
                    ReflectionCache.PlayerLocalPlayerField != null &&
+                   ReflectionCache.PlayerLocalPlayerField.IsStatic &&
+                   ReflectionCache.PlayerLocalPlayerField.FieldType == ReflectionCache.PlayerType &&
                    ReflectionCache.ZNetSceneTempCurrentObjectsField != null &&
-                   ReflectionCache.ZNetSceneTempCurrentDistantObjectsField != null;
+                   ReflectionCache.ZNetSceneTempCurrentDistantObjectsField != null &&
+                   ReflectionCache.ZNetSceneCreateObjectsMethod != null &&
+                   ReflectionCache.ZNetSceneRemoveObjectsMethod != null;
         }
 
         private static MethodBase TargetMethod() => ReflectionCache.ZNetSceneCreateDestroyObjectsMethod;
@@ -720,14 +759,14 @@ namespace SkadiNet
             try
             {
                 int find = DungeonLayerFilter.FindUniqueCall(codes, ReflectionCache.ZDOManFindSectorObjectsMethod);
-                int create = DungeonLayerFilter.FindCallByName(codes, "CreateObjects", find + 1);
-                int remove = DungeonLayerFilter.FindCallByName(codes, "RemoveObjects", create + 1);
+                int create = DungeonLayerFilter.FindCall(codes, ReflectionCache.ZNetSceneCreateObjectsMethod, find + 1);
+                int remove = DungeonLayerFilter.FindCall(codes, ReflectionCache.ZNetSceneRemoveObjectsMethod, create + 1);
                 MethodInfo filter = AccessTools.Method(typeof(DungeonLayerFilter), nameof(DungeonLayerFilter.FilterClientCandidates));
 
                 if (find < 0 || create <= find || remove <= create || filter == null ||
                     !DungeonLayerFilter.SafeToInsertAfter(codes, find) ||
-                    !typeof(IList).IsAssignableFrom(ReflectionCache.ZNetSceneTempCurrentObjectsField.FieldType) ||
-                    !typeof(IList).IsAssignableFrom(ReflectionCache.ZNetSceneTempCurrentDistantObjectsField.FieldType))
+                    !DungeonLayerFilter.LoadsInstanceListFieldBefore(codes, find, ReflectionCache.ZNetSceneTempCurrentObjectsField, ReflectionCache.ZNetSceneType) ||
+                    !DungeonLayerFilter.LoadsInstanceListFieldBefore(codes, find, ReflectionCache.ZNetSceneTempCurrentDistantObjectsField, ReflectionCache.ZNetSceneType))
                     return Skip(original, "CreateDestroyObjects anchors changed");
 
                 codes.InsertRange(find + 1, new[]
@@ -762,8 +801,9 @@ namespace SkadiNet
         private static bool Prepare()
         {
             DungeonLayerFilter.MarkAreaReadyPatch(false);
-            return DungeonLayerFilter.IsSupportedTarget(TargetMethod()) &&
+            return DungeonLayerFilter.HasPatchableBody(TargetMethod(), ReflectionCache.ZNetSceneType, typeof(bool)) &&
                    ReflectionCache.ZNetSceneTempCurrentObjectsField != null &&
+                   ReflectionCache.ZdoListGetEnumeratorMethod != null &&
                    DungeonLayerFilter.TeleportFloorGuardTargetsReady;
         }
 
@@ -781,11 +821,11 @@ namespace SkadiNet
             try
             {
                 int find = DungeonLayerFilter.FindUniqueCall(codes, ReflectionCache.ZDOManFindSectorObjectsMethod);
-                int enumerate = DungeonLayerFilter.FindCallByName(codes, "GetEnumerator", find + 1);
+                int enumerate = DungeonLayerFilter.FindCall(codes, ReflectionCache.ZdoListGetEnumeratorMethod, find + 1);
                 MethodInfo filter = AccessTools.Method(typeof(DungeonLayerFilter), nameof(DungeonLayerFilter.FilterAreaReadyCandidates));
 
                 if (find < 0 || enumerate <= find || filter == null || !DungeonLayerFilter.SafeToInsertAfter(codes, find) ||
-                    !typeof(IList).IsAssignableFrom(ReflectionCache.ZNetSceneTempCurrentObjectsField.FieldType))
+                    !DungeonLayerFilter.LoadsInstanceListFieldBefore(codes, find, ReflectionCache.ZNetSceneTempCurrentObjectsField, ReflectionCache.ZNetSceneType))
                     return Skip(original, "IsAreaReady anchors changed");
 
                 codes.InsertRange(find + 1, new[]
@@ -815,7 +855,7 @@ namespace SkadiNet
     [HarmonyPatch]
     internal static class DungeonLayerReleaseNearbyZdosPatch
     {
-        // All verified 1.0.7 and 1.0.12 builds keep the current ZDO here; slot 3 is the enumerator.
+        // The contract check below requires the current ZDO in slot 4; slot 3 is the enumerator.
         private const int CurrentZdoLocal = 4;
 
         [HarmonyPrepare]
@@ -823,11 +863,20 @@ namespace SkadiNet
         {
             DungeonLayerFilter.MarkOwnershipPatch(false);
             MethodBase target = TargetMethod();
-            MethodBody body = target?.GetMethodBody();
-            return DungeonLayerFilter.IsSupportedTarget(target) &&
-                   ReflectionCache.ZNetSceneInActiveAreaMethod != null &&
-                   body != null && body.LocalVariables.Count > CurrentZdoLocal &&
-                   body.LocalVariables[CurrentZdoLocal].LocalType == ReflectionCache.ZDOType;
+            if (!DungeonLayerFilter.HasPatchableBody(target, ReflectionCache.ZDOManType, typeof(void)) ||
+                ReflectionCache.ZNetSceneInActiveAreaMethod == null)
+                return false;
+
+            try
+            {
+                MethodBody body = target.GetMethodBody();
+                return body != null && body.LocalVariables.Count > CurrentZdoLocal &&
+                       body.LocalVariables[CurrentZdoLocal].LocalType == ReflectionCache.ZDOType;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static MethodBase TargetMethod() => ReflectionCache.ZDOManReleaseNearbyZdosMethod;
@@ -896,9 +945,13 @@ namespace SkadiNet
         [HarmonyPrepare]
         private static bool Prepare()
         {
-            bool ready = DungeonLayerFilter.IsSupportedTarget(TargetMethod()) &&
+            bool ready = DungeonLayerFilter.HasPatchableBody(TargetMethod(), ReflectionCache.ZoneSystemType, typeof(void)) &&
                          ReflectionCache.ZNetSceneInstanceField != null &&
+                         ReflectionCache.ZNetSceneInstanceField.IsStatic &&
+                         ReflectionCache.ZNetSceneInstanceField.FieldType == ReflectionCache.ZNetSceneType &&
                          ReflectionCache.ZNetSceneNamedPrefabsField != null &&
+                         !ReflectionCache.ZNetSceneNamedPrefabsField.IsStatic &&
+                         typeof(IDictionary).IsAssignableFrom(ReflectionCache.ZNetSceneNamedPrefabsField.FieldType) &&
                          ReflectionCache.TeleportType != null &&
                          ReflectionCache.DungeonGeneratorType != null;
             DungeonLayerFilter.MarkPrefabPatch(ready);

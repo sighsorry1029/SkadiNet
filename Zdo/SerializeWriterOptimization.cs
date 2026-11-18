@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
@@ -23,13 +22,9 @@ namespace SkadiNet
         private static MethodInfo _serialize, _writeDefinition;
         private static FieldInfo _packageField;
         private static ConstructorInfo _closureConstructor;
-        private static MethodInfo[] _callbacks, _writes, _originalHelpers, _registryMethods;
-        private static PatchInfo[] _states = Array.Empty<PatchInfo>();
-        private static PatchInfo[] _genericStates = Array.Empty<PatchInfo>();
-        private static IDictionary _registry;
-        private static int _registryCount;
-        private static Patch _ownPatch;
-        private static bool _enabled, _installed, _rewritten;
+        private static MethodInfo[] _callbacks, _writes, _originalHelpers;
+        private static SerializationPatchWatch _patchWatch;
+        private static bool _installed, _rewritten;
 
         internal static void Install()
         {
@@ -40,20 +35,14 @@ namespace SkadiNet
                 var original = PatchProcessor.GetOriginalInstructions(_serialize);
                 Validate(original);
                 ValidateHelpers();
-                var dependencies = new List<MethodBase> { _serialize, _closureConstructor, _writeDefinition };
-                dependencies.AddRange(_callbacks); dependencies.AddRange(_registryMethods);
-                foreach (MethodInfo helper in _originalHelpers) PatchManager.ToPatchInfo(helper);
-                // Callback identity is observable by WriteData hooks; direct writers may
-                // only replace that layer when the relevant original contracts are intact.
-                _states = dependencies.Distinct().Select(PatchManager.ToPatchInfo).ToArray();
-                RefreshGenericWatch();
-                if (_states.Any(s => !Empty(s)) || _genericStates.Any(s => !Empty(s)))
-                    throw new InvalidOperationException("Related serialization hooks are already installed.");
+                // WriteData hooks can observe the closure and its callbacks.
+                var callbacks = new List<MethodBase>(_callbacks) { _closureConstructor };
+                _patchWatch = new SerializationPatchWatch(_serialize, _writeDefinition, _originalHelpers, callbacks.ToArray());
                 _harmony = new Harmony(Owner);
                 _harmony.Patch(_serialize, transpiler: new HarmonyMethod(Rewrite) { priority = Priority.Last });
                 if (!_rewritten) throw new InvalidOperationException("Serialize rewrite did not install.");
-                _ownPatch = _states[0].transpilers.Single(p => p.owner == Owner && p.PatchMethod == Rewrite);
-                _installed = true; _enabled = true;
+                _patchWatch.RecordTranspiler(Owner, Rewrite);
+                _installed = true;
                 Plugin.Log?.LogInfo("Installed allocation-reduced ZDO writers; per-call data snapshots and package bytes remain unchanged.");
             }
             catch (Exception ex)
@@ -65,35 +54,14 @@ namespace SkadiNet
 
         internal static void Shutdown()
         {
-            _enabled = false; _installed = false;
+            _installed = false;
             try { _harmony?.UnpatchSelf(); _harmony = null; }
             catch (Exception ex) { Plugin.Log?.LogWarning("ZDO writers are inactive; cleanup failed: " + ex.Message); }
-            _states = Array.Empty<PatchInfo>(); _ownPatch = null;
-            _genericStates = Array.Empty<PatchInfo>(); _registry = null;
+            _patchWatch = null;
         }
 
-        private static bool Empty(PatchInfo info) => info.prefixes.Length == 0 && info.postfixes.Length == 0 &&
-            info.transpilers.Length == 0 && info.finalizers.Length == 0 && info.ilmanipulators.Length == 0;
-
-        internal static bool CanOptimize()
-        {
-            if (!_enabled || ModConfig.Enabled?.Value != true) return false;
-            if (_registry.Count != _registryCount)
-            {
-                try { RefreshGenericWatch(); }
-                catch { _enabled = false; return false; }
-            }
-            foreach (PatchInfo generic in _genericStates) if (!Empty(generic)) return false;
-            for (int i = 0; i < _states.Length; i++)
-            {
-                PatchInfo s = _states[i];
-                if (s.prefixes.Length != 0 || s.postfixes.Length != 0 || s.finalizers.Length != 0 || s.ilmanipulators.Length != 0)
-                    return false;
-                if (i == 0 ? s.transpilers.Length != 1 || !ReferenceEquals(s.transpilers[0], _ownPatch) : s.transpilers.Length != 0)
-                    return false;
-            }
-            return true;
-        }
+        internal static bool CanOptimize() =>
+            _installed && ModConfig.Enabled?.Value == true && _patchWatch.AllowsOptimization();
 
         private static void Resolve()
         {
@@ -128,34 +96,6 @@ namespace SkadiNet
             }
             _writes[ValueTypes.Length] = AccessTools.DeclaredMethod(package, "WriteNumItems", new[] { typeof(int) });
             if (_writes[ValueTypes.Length] == null) throw new InvalidOperationException("Count writer unavailable.");
-            // HarmonyX retains records after unpatching. Counting this validated
-            // dictionary detects new generic instantiations without a global scan per
-            // ZDO; live arrays catch later changes to records that already existed.
-            FieldInfo registry = AccessTools.DeclaredField(typeof(PatchManager), "PatchInfos");
-            if (registry == null || !registry.IsStatic || registry.FieldType != typeof(Dictionary<MethodBase, PatchInfo>))
-                throw new InvalidOperationException("Harmony patch-record registry unavailable.");
-            // The retained-record/count contract is private to HarmonyX: fail closed
-            // on relevant method changes, not on unrelated versions or whole DLL IDs.
-            string[] names = { "ToPatchInfo", "GetPatchInfo", "GetPatchedMethods" };
-            string[] fingerprints = {
-                "32D9B3EC206625D852211C32ADFB5FCEFCA4B984E981D11AD0A71E788BD18D73",
-                "1ADBF6B5D169CCF2191B8E20EBA25F5E99AB83A901958D384E66214D50010C72",
-                "41ED9AAC390F9E0472F70A1A29546B4C42778FABBA6D58053C2D1E3F117785DF" };
-            _registryMethods = names.Select(name => AccessTools.DeclaredMethod(typeof(PatchManager), name)).ToArray();
-            for (int i = 0; i < names.Length; i++)
-                if (CandidateCacheContract.Fingerprint(_registryMethods[i]) != fingerprints[i])
-                    throw new InvalidOperationException("Harmony patch-record behavior changed: " + names[i]);
-            _registry = (IDictionary)registry.GetValue(null);
-            _registryCount = -1;
-        }
-
-        private static void RefreshGenericWatch()
-        {
-            int count = _registry.Count;
-            _genericStates = PatchManager.GetPatchedMethods().OfType<MethodInfo>()
-                .Where(m => m.IsGenericMethod && !m.IsGenericMethodDefinition && m.GetGenericMethodDefinition() == _writeDefinition)
-                .Select(PatchManager.ToPatchInfo).ToArray();
-            _registryCount = count;
         }
 
         private static class Writer<T> { internal static Action<object, List<KeyValuePair<int, T>>> Value; }

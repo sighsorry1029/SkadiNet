@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
@@ -23,12 +22,9 @@ namespace SkadiNet
         private static Harmony _harmony;
         private static MethodInfo _deserialize, _readDefinition;
         private static Type _kind, _uid;
-        private static MethodInfo[] _readers, _setters, _originalHelpers, _registryMethods;
-        private static PatchInfo[] _states = Array.Empty<PatchInfo>(), _genericStates = Array.Empty<PatchInfo>();
-        private static IDictionary _registry;
-        private static int _registryCount;
-        private static Patch _ownPatch;
-        private static bool _enabled, _installed, _rewritten;
+        private static MethodInfo[] _readers, _setters, _originalHelpers;
+        private static SerializationPatchWatch _patchWatch;
+        private static bool _installed, _rewritten;
 
         internal static void Install()
         {
@@ -38,18 +34,12 @@ namespace SkadiNet
                 Resolve();
                 Validate(PatchProcessor.GetOriginalInstructions(_deserialize));
                 ValidateHelper();
-                var dependencies = new List<MethodBase> { _deserialize, _readDefinition };
-                dependencies.AddRange(_registryMethods);
-                foreach (MethodInfo helper in _originalHelpers) PatchManager.ToPatchInfo(helper);
-                _states = dependencies.Distinct().Select(PatchManager.ToPatchInfo).ToArray();
-                RefreshGenericWatch();
-                if (_states.Any(s => !Empty(s)) || _genericStates.Any(s => !Empty(s)))
-                    throw new InvalidOperationException("Related deserialization hooks are already installed.");
+                _patchWatch = new SerializationPatchWatch(_deserialize, _readDefinition, _originalHelpers);
                 _harmony = new Harmony(Owner);
                 _harmony.Patch(_deserialize, transpiler: new HarmonyMethod(Rewrite) { priority = Priority.Last });
                 if (!_rewritten) throw new InvalidOperationException("Deserialize rewrite did not install.");
-                _ownPatch = _states[0].transpilers.Single(p => p.owner == Owner && p.PatchMethod == Rewrite);
-                _installed = true; _enabled = true;
+                _patchWatch.RecordTranspiler(Owner, Rewrite);
+                _installed = true;
                 Plugin.Log?.LogInfo("Installed allocation-reduced ZDO readers; field order and received package format remain unchanged.");
             }
             catch (Exception ex)
@@ -61,35 +51,14 @@ namespace SkadiNet
 
         internal static void Shutdown()
         {
-            _enabled = false; _installed = false;
+            _installed = false;
             try { _harmony?.UnpatchSelf(); _harmony = null; }
             catch (Exception ex) { Plugin.Log?.LogWarning("ZDO readers are inactive; cleanup failed: " + ex.Message); }
-            _states = Array.Empty<PatchInfo>(); _genericStates = Array.Empty<PatchInfo>();
-            _ownPatch = null; _registry = null;
+            _patchWatch = null;
         }
 
-        private static bool Empty(PatchInfo info) => info.prefixes.Length == 0 && info.postfixes.Length == 0 &&
-            info.transpilers.Length == 0 && info.finalizers.Length == 0 && info.ilmanipulators.Length == 0;
-
-        internal static bool CanOptimize()
-        {
-            if (!_enabled || ModConfig.Enabled?.Value != true) return false;
-            if (_registry.Count != _registryCount)
-            {
-                try { RefreshGenericWatch(); }
-                catch { _enabled = false; return false; }
-            }
-            foreach (PatchInfo generic in _genericStates) if (!Empty(generic)) return false;
-            for (int i = 0; i < _states.Length; i++)
-            {
-                PatchInfo state = _states[i];
-                if (state.prefixes.Length != 0 || state.postfixes.Length != 0 || state.finalizers.Length != 0 || state.ilmanipulators.Length != 0)
-                    return false;
-                if (i == 0 ? state.transpilers.Length != 1 || !ReferenceEquals(state.transpilers[0], _ownPatch) : state.transpilers.Length != 0)
-                    return false;
-            }
-            return true;
-        }
+        internal static bool CanOptimize() =>
+            _installed && ModConfig.Enabled?.Value == true && _patchWatch.AllowsOptimization();
 
         private static void Resolve()
         {
@@ -125,30 +94,6 @@ namespace SkadiNet
                 AccessTools.DeclaredMethod(typeof(DeserializeReaderOptimization), nameof(InitializeReader))
                     .MakeGenericMethod(_kind, _uid, value).Invoke(null, new object[] { _readers[i], _setters[i], reserve, count });
             }
-            // Same retained-record contract as the existing writer optimization. New
-            // records trigger a scan; live PatchInfo arrays detect later registration.
-            FieldInfo registry = AccessTools.DeclaredField(typeof(PatchManager), "PatchInfos");
-            if (registry == null || !registry.IsStatic || registry.FieldType != typeof(Dictionary<MethodBase, PatchInfo>))
-                throw new InvalidOperationException("Harmony patch-record registry unavailable.");
-            string[] names = { "ToPatchInfo", "GetPatchInfo", "GetPatchedMethods" };
-            string[] fingerprints = {
-                "32D9B3EC206625D852211C32ADFB5FCEFCA4B984E981D11AD0A71E788BD18D73",
-                "1ADBF6B5D169CCF2191B8E20EBA25F5E99AB83A901958D384E66214D50010C72",
-                "41ED9AAC390F9E0472F70A1A29546B4C42778FABBA6D58053C2D1E3F117785DF" };
-            _registryMethods = names.Select(name => AccessTools.DeclaredMethod(typeof(PatchManager), name)).ToArray();
-            for (int i = 0; i < names.Length; i++)
-                if (CandidateCacheContract.Fingerprint(_registryMethods[i]) != fingerprints[i])
-                    throw new InvalidOperationException("Harmony patch-record behavior changed: " + names[i]);
-            _registry = (IDictionary)registry.GetValue(null); _registryCount = -1;
-        }
-
-        private static void RefreshGenericWatch()
-        {
-            int count = _registry.Count;
-            _genericStates = PatchManager.GetPatchedMethods().OfType<MethodInfo>()
-                .Where(m => m.IsGenericMethod && !m.IsGenericMethodDefinition && m.GetGenericMethodDefinition() == _readDefinition)
-                .Select(PatchManager.ToPatchInfo).ToArray();
-            _registryCount = count;
         }
 
         private static class Reader<TKind, TId, TValue> { internal static Action<bool, object, TKind, TId> Value; }

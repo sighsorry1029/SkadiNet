@@ -93,11 +93,39 @@ internal static class Program
             }
             finally{early.UnpatchSelf();}
             Call(feature,"Install");Check(Enabled(),"explicit clean reinstall succeeds");Call(feature,"Shutdown");
+            CheckIndependentReaderAndWriter();
             TextConsole.WriteLine("PASS: "+checks+" assertions; original MVID="+typeof(ZDO).Module.ModuleVersionId);
             TextConsole.WriteLine("Untouched original DLL/Harmony Deserialize execution. No engine stubs; no Unity world/live networking.");
             return 0;
         }
         finally{Call(feature,"Shutdown");}
+    }
+
+    private static void CheckIndependentReaderAndWriter()
+    {
+        Type writer = mod.GetType("SkadiNet.SerializeWriterOptimization", true);
+        var foreign = new Harmony("reader-test.separate-watches");
+        try
+        {
+            Call(writer, "Install");
+            Call(feature, "Install");
+            Check(Enabled() && (bool)Call(writer, "CanOptimize"), "reader and writer install in plugin order");
+
+            MethodInfo readFloat = typeof(ZDODataHelper).GetMethod("ReadData").MakeGenericMethod(typeof(float));
+            foreign.Patch(readFloat, prefix: new HarmonyMethod(typeof(Program), nameof(HelperHook)));
+            Check(!Enabled() && (bool)Call(writer, "CanOptimize"), "late ReadData hook suspends only the reader");
+            foreign.UnpatchSelf();
+            Check(Enabled(), "removing the hook restores the reader");
+
+            Call(writer, "Shutdown");
+            Check(Enabled() && !(bool)Call(writer, "CanOptimize"), "stopping the writer preserves the reader");
+        }
+        finally
+        {
+            foreign.UnpatchSelf();
+            Call(feature, "Shutdown");
+            Call(writer, "Shutdown");
+        }
     }
 
     private static byte[] Payload(int flags,int count=1,bool repeated=false)

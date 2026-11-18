@@ -2,6 +2,12 @@
 
 Implemented 2026-11-10 in `Zdo/ReceivedSaveDirtyPatch.cs`.
 
+**Known startup conflict, verified 2026-11-18.** In the normal installation order, SkadiNet's own `ClientStutterGuardZdoDataPatch` already has a prefix on `RPC_ZDOData` when the save marker checks that method. The marker declines installation. The stutter prefix's server check runs when a packet arrives, after both install decisions. The 56 isolated assertions below exercise the marker with the reader installed and omit the stutter prefix.
+
+The conflict reproduced on both referenced 1.0.21 assemblies under x64 Unity Mono. Using the existing receive fixture, install the production stutter patch class with Harmony under the plugin owner, then install the marker. `CanMark()` returns false. On the fixture's server, an accepted update to an existing persistent object at the same position advances the revision and changes its value, while the previously saved chunk is absent from `GetSaveClonePerChunk`. Removing the stutter hook and reinstalling the marker restores the isolated passing path. This check exercised the two registration steps and in-memory save selection.
+
+A separate fix should recognize the specific compatible SkadiNet prefix while retaining rejection of unknown hooks. Its integration test should cover normal plugin order and a third-party prefix on the same method.
+
 `ZDOMan.RPC_ZDOData` can accept a new revision for an already-saved object without marking its save chunk dirty. This is reproducible with the original Valheim 1.0.21 Windows client and dedicated server methods: a fixed-position remote-owned object's value changes in memory but the original `GetSaveClonePerChunk` omits it. An already-registered portal has the equivalent omission in the separate portal save list. Other changes in the same chunk can mask the problem.
 
 SkadiNet inserts one call immediately after each successful `ZDO.Deserialize` inside that receive handler. On a server, if the resulting object is persistent, it calls the original public `SetDirtySector(ZDO)` and, for a current portal prefab, `SetDirtyPortals()`. The original APIs select the correct normal/during-save bucket; original `EndSave`/`UpdateSaveState` retain work for the following save. The fix adds save eligibility, not immediate disk I/O or a new save format.

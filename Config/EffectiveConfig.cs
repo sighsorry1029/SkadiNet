@@ -6,6 +6,7 @@ namespace SkadiNet
     internal static class EffectiveConfig
     {
         internal static bool SchedulerEnabled => ModConfig.Enabled.Value && IsPositive(ModConfig.SchedulerThroughput);
+        internal static bool AdaptiveSendWindowEnabled => SchedulerEnabled && ModConfig.ExperimentalAdaptiveSendWindow?.Value == true;
         internal static bool DungeonLayerFilteringEnabled => ModConfig.Enabled.Value && ModConfig.DungeonLayerFiltering.Value;
         internal static bool PayloadReducerEnabled => ModConfig.Enabled.Value && IsPositive(ModConfig.PayloadReducerStrength);
         internal static bool CompressionEnabled => ModConfig.Enabled.Value && IsPositive(ModConfig.CompressionAggression);
@@ -18,6 +19,18 @@ namespace SkadiNet
         internal static int MaxPeersPerTick => MapInt(ModConfig.SchedulerThroughput, 4, 12, 32);
         internal static int ZdoQueueLimitBytes => MapInt(ModConfig.SchedulerThroughput, 10 * 1024, 64 * 1024, 192 * 1024);
         internal static int ZdoQueueMinPackageBytes => MapInt(ModConfig.SchedulerThroughput, 2048, 2048, 768);
+
+        // Preserve the former 4 ms default at 35, with bounded work at both ends.
+        // This is a soft budget for one eligible server ZDO batch, not all networking.
+        internal static float SchedulerFrameBudgetMs
+        {
+            get
+            {
+                if (!SchedulerEnabled) return 0f;
+                int value = Clamp(ModConfig.SchedulerThroughput.Value, 0, 100);
+                return value <= 35 ? Lerp(1f, 4f, value / 35f) : Lerp(4f, 8f, (value - 35) / 65f);
+            }
+        }
 
         // Layer semantics are fixed so every peer classifies transitions identically.
         internal const float DungeonLayerHeight = 1500f;

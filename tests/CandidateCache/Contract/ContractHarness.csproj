@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <ValheimDir Condition="'$(ValheimDir)' == ''">C:/Program Files (x86)/Steam/steamapps/common/Valheim</ValheimDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../Zdo/CandidateCacheContract.cs" Link="CandidateCacheContract.cs" />
+    <Reference Include="0Harmony">
+      <HintPath>$(ValheimDir)/BepInEx/core/0Harmony.dll</HintPath>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(ValheimDir)/valheim_Data/Managed/UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Mono.Cecil">
+      <HintPath>$(ValheimDir)/BepInEx/core/Mono.Cecil.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

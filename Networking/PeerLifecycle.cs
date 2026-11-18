@@ -14,6 +14,9 @@ namespace SkadiNet
             FeatureNegotiation.ClearPeer(peer);
             PeerQualityMeter.ClearPeer(peer);
             OwnershipManager.ClearPeer(uid);
+            SchedulerDiagnostics.ForgetPeer(peer);
+            AdaptiveSendWindow.ForgetPeer(peer);
+            TransportTelemetry.Forget(NetReflection.GetSocketFromRpc(NetReflection.GetPeerRpc(peer)));
         }
     }
 

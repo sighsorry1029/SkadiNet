@@ -7,7 +7,8 @@ namespace SkadiNet
     internal enum ConfigSyncScope
     {
         ServerSynced,
-        ClientLocal
+        ClientLocal,
+        Local
     }
 
     internal static class ConfigSyncManager
@@ -50,6 +51,8 @@ namespace SkadiNet
                     return " [Synced with Server]";
                 case ConfigSyncScope.ClientLocal:
                     return " [Client Local; Not Synced with Server]";
+                case ConfigSyncScope.Local:
+                    return " [Local; Not Synced with Server]";
                 default:
                     throw new ArgumentOutOfRangeException(nameof(scope), scope, null);
             }

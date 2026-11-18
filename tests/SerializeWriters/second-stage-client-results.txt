@@ -1,0 +1,29 @@
+[mono-x64] pointer-size=8 runtime=C:\Program Files\Unity 6000.0.46f1\Editor\Data\MonoBleedingEdge\EmbedRuntime\mono-2.0-sgen.dll
+cant resolve internal call to "UnityEngine.Quaternion::Internal_ToEulerRad_Injected" (tested without signature also)
+﻿LOG: Installed allocation-reduced ZDO writers; per-call data snapshots and package bytes remain unchanged.
+LOG: Serialize allocation contract changed; original/current body retained: Writer callback construction changed.
+LOG: Serialize allocation contract changed; original/current body retained: Capture entry changed.
+LOG: Serialize allocation contract changed; original/current body retained: Unknown capture use.
+LOG: Serialize allocation contract changed; original/current body retained: Unknown capture use.
+LOG: Serialize allocation contract changed; original/current body retained: Branch enters capture construction.
+MEASURE empty master-off original: 9.79 ms / 304 bytes per call -> optimized: 10.72 ms / 280 bytes per call
+MEASURE one-int master-off original: 17.97 ms / 1240 bytes per call -> optimized: 17.11 ms / 320 bytes per call
+MEASURE one-string master-off original: 21.54 ms / 1248 bytes per call -> optimized: 19.59 ms / 328 bytes per call
+MEASURE all-seven master-off original: 64.27 ms / 1968 bytes per call -> optimized: 60.07 ms / 1048 bytes per call
+MEASURE 511-ints master-off original: 666.86 ms / 5320 bytes per call -> optimized: 588.92 ms / 4400 bytes per call
+LOG: Skipped ZDO writer optimization; original serialization remains active: Related serialization hooks are already installed.
+LOG: Installed allocation-reduced ZDO writers; per-call data snapshots and package bytes remain unchanged.
+PASS: 81 assertions; original MVID=7ac23c58-e834-4776-b9c1-ae8a703440f1
+Original untouched DLL/Harmony Serialize execution with identity-Euler/comparison engine fixtures only. No Unity world/live networking.
+﻿[mono-x64] mono_main returned after runtime cleanup: exit=0
+
+Your mono runtime and class libraries are out of sync.
+The out of sync library is: C:\Users\blizz\.codex\references\valheim\snapshots\client-b26249040-windows-x64-20261029T094619Z-depot-restored\original\valheim_Data\Managed\UnityEngine.CoreModule.dll
+
+When you update one from git you need to update, compile and install
+the other too.
+Do not report this as a bug unless you're sure you have updated correctly:
+you probably have a broken mono install.
+If you see other errors or faults after this message they are probably related
+and you need to fix your mono install first.
+NativeHostExit=0

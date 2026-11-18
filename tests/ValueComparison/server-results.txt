@@ -1,0 +1,53 @@
+[mono-x64] pointer-size=8 runtime=C:\Program Files\Unity 6000.0.46f1\Editor\Data\MonoBleedingEdge\EmbedRuntime\mono-2.0-sgen.dll
+cant resolve internal call to "UnityEngine.Application::get_persistentDataPath_Injected" (tested without signature also)
+
+Your mono runtime and class libraries are out of sync.
+The out of sync library is: C:\Users\blizz\.codex\references\valheim\snapshots\dedicated-server-b26266951-windows-x64-20261029T094713Z-depot-restored\original\valheim_server_Data\Managed\UnityEngine.CoreModule.dll
+
+When you update one from git you need to update, compile and install
+the other too.
+Do not report this as a bug unless you're sure you have updated correctly:
+you probably have a broken mono install.
+If you see other errors or faults after this message they are probably related
+and you need to fix your mono install first.
+cant resolve internal call to "UnityEngine.Quaternion::Internal_ToEulerRad_Injected" (tested without signature also)
+﻿unpatched original Single: 2400000 B / 0.809 ms per 100000 calls (median 5)
+unpatched original Vector3: 3200000 B / 1.040 ms per 100000 calls (median 5)
+unpatched original Quaternion: 3200000 B / 1.263 ms per 100000 calls (median 5)
+unpatched original Int32: 2400000 B / 0.756 ms per 100000 calls (median 5)
+unpatched original Int64: 2400000 B / 0.745 ms per 100000 calls (median 5)
+LOG: Installed allocation-reduced value comparisons for 5 dictionary types.
+LOG: Installed allocation-reduced ZDO writers; per-call data snapshots and package bytes remain unchanged.
+master ON, including hook gate Single: 0 B / 0.796 ms per 100000 calls (median 5)
+master ON, including hook gate Vector3: 0 B / 0.839 ms per 100000 calls (median 5)
+master ON, including hook gate Quaternion: 0 B / 1.052 ms per 100000 calls (median 5)
+master ON, including hook gate Int32: 0 B / 0.729 ms per 100000 calls (median 5)
+master ON, including hook gate Int64: 0 B / 0.717 ms per 100000 calls (median 5)
+LOG: Value comparison body changed; retained original/current body: Expected exactly one boxed equality site.
+LOG: Value comparison body changed; retained original/current body: Expected exactly one boxed equality site.
+LOG: Value comparison body changed; retained original/current body: Equality stack, branch or label contract changed.
+LOG: Value comparison body changed; retained original/current body: Equality stack, branch or label contract changed.
+LOG: Value comparison body changed; retained original/current body: Equality stack, branch or label contract changed.
+LOG: Value comparison body changed; retained original/current body: Expected exactly one boxed equality site.
+LOG: Value comparison body changed; retained original/current body: Unsupported value or exception region.
+master OFF boxed fallback Single: 2400000 B / 1.073 ms per 100000 calls (median 5)
+master OFF boxed fallback Vector3: 3200000 B / 1.304 ms per 100000 calls (median 5)
+master OFF boxed fallback Quaternion: 3200000 B / 1.612 ms per 100000 calls (median 5)
+master OFF boxed fallback Int32: 2400000 B / 0.984 ms per 100000 calls (median 5)
+master OFF boxed fallback Int64: 2400000 B / 0.970 ms per 100000 calls (median 5)
+LOG: Installed allocation-reduced value comparisons for 5 dictionary types.
+LOG: Installed allocation-reduced value comparisons for 5 dictionary types.
+PASS: 6876 assertions; original utils=ff89ef79-0cdd-4a98-8771-6cdb5687aa2a
+Original DLLs; actual dictionary/ZDO.Set/revision/dirty/package paths. Identity Euler/comparison engine fixtures only; no Unity world or live networking.
+﻿[mono-x64] mono_main returned after runtime cleanup: exit=0
+
+Your mono runtime and class libraries are out of sync.
+The out of sync library is: C:\Users\blizz\.codex\references\valheim\snapshots\dedicated-server-b26266951-windows-x64-20261029T094713Z-depot-restored\original\valheim_server_Data\Managed\UnityEngine.CoreModule.dll
+
+When you update one from git you need to update, compile and install
+the other too.
+Do not report this as a bug unless you're sure you have updated correctly:
+you probably have a broken mono install.
+If you see other errors or faults after this message they are probably related
+and you need to fix your mono install first.
+NativeHostExit=0

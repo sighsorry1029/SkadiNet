@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Networking/TransportTelemetry.cs" Link="TransportTelemetry.cs" />
+    <Compile Include="../../Networking/AdaptiveWindowPolicy.cs" Link="AdaptiveWindowPolicy.cs" />
+    <Compile Include="../../Networking/AdaptiveSendWindow.cs" Link="AdaptiveSendWindow.cs" />
+  </ItemGroup>
+</Project>

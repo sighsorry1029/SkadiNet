@@ -12,7 +12,7 @@ namespace SkadiNet
         internal const int CompressionProtocol = 1;
         internal const int CompressionAlgoDeflate = 1;
         private const int MaxDecompressedPackageBytes = 64 * 1024 * 1024;
-        private const int InflateBufferBytes = 81920;
+        private const int InitialInflateCapacity = 1024 * 1024;
 
         private static ConstructorInfo _ctorEmpty;
         private static ConstructorInfo _ctorBytes;
@@ -29,12 +29,18 @@ namespace SkadiNet
         private static Func<object, object> _getArrayReader;
         private static Func<object, int> _sizeReader;
         private static Func<object, int> _getPosReader;
+        private static Func<object, object> _streamReader;
+        private static Func<object, object> _writerReader;
+        private static Func<object, object> _readerReader;
 
         internal static bool Ready { get; private set; }
 
         internal static void Initialize()
         {
             Ready = false;
+            _streamReader = null;
+            _writerReader = null;
+            _readerReader = null;
             Type t = ReflectionCache.ZPackageType;
             if (t == null) return;
 
@@ -56,6 +62,19 @@ namespace SkadiNet
             _getArrayReader = ReflectionDelegateFactory.BoxedInstanceMethod(_getArray);
             _sizeReader = ReflectionDelegateFactory.Int32InstanceMethod(_size);
             _getPosReader = ReflectionDelegateFactory.Int32InstanceMethod(_getPos);
+
+            // Optional fast path. Failure to access the original private fields keeps the
+            // existing public serialization path instead of disabling compression.
+            FieldInfo stream = AccessTools.Field(t, "m_stream");
+            FieldInfo writer = AccessTools.Field(t, "m_writer");
+            FieldInfo reader = AccessTools.Field(t, "m_reader");
+            if (stream?.FieldType == typeof(MemoryStream) && writer?.FieldType == typeof(BinaryWriter) &&
+                reader?.FieldType == typeof(BinaryReader))
+            {
+                _streamReader = ReflectionDelegateFactory.BoxedFieldGetter(stream);
+                _writerReader = ReflectionDelegateFactory.BoxedFieldGetter(writer);
+                _readerReader = ReflectionDelegateFactory.BoxedFieldGetter(reader);
+            }
 
             Ready =
                 _ctorEmpty != null &&
@@ -140,28 +159,34 @@ namespace SkadiNet
             if (size < Math.Max(64, EffectiveConfig.CompressionThresholdBytes) || size > MaxDecompressedPackageBytes)
                 return false;
 
-            byte[] raw = GetArray(original);
-            if (raw == null || raw.Length < Math.Max(64, EffectiveConfig.CompressionThresholdBytes) || raw.Length > MaxDecompressedPackageBytes)
+            ArraySegment<byte> raw;
+            if (!TryGetReadableBuffer(original, out raw))
+                raw = new ArraySegment<byte>(GetArray(original));
+            if (raw.Count < Math.Max(64, EffectiveConfig.CompressionThresholdBytes) || raw.Count > MaxDecompressedPackageBytes)
                 return false;
             if (LooksCompressed(original))
                 return false;
 
-            byte[] compressed = Deflate(raw);
-            if (compressed == null || compressed.Length <= 0)
-                return false;
+            // Keep this stream private to the call. The wrapper receives its own copy
+            // before disposal; no pooled or borrowed bytes escape to the socket queue.
+            using (var output = new MemoryStream())
+            {
+                using (var deflater = new DeflateStream(output, CompressionLevel.Fastest, true))
+                    deflater.Write(raw.Array, raw.Offset, raw.Count);
+                if (!output.TryGetBuffer(out ArraySegment<byte> compressed) || compressed.Count == 0)
+                    return false;
+                if (compressed.Count / (float)raw.Count >= EffectiveConfig.CompressionMinUsefulRatio)
+                    return false;
 
-            float ratio = compressed.Length / (float)Math.Max(1, raw.Length);
-            if (ratio >= EffectiveConfig.CompressionMinUsefulRatio)
-                return false;
-
-            object wrapper = NewPackage();
-            WriteInt(wrapper, CompressionMagic);
-            WriteInt(wrapper, CompressionProtocol);
-            WriteInt(wrapper, CompressionAlgoDeflate);
-            WriteInt(wrapper, raw.Length);
-            WriteByteArray(wrapper, compressed);
-            compressedPackage = wrapper;
-            return true;
+                object wrapper = NewPackage();
+                WriteInt(wrapper, CompressionMagic);
+                WriteInt(wrapper, CompressionProtocol);
+                WriteInt(wrapper, CompressionAlgoDeflate);
+                WriteInt(wrapper, raw.Count);
+                WriteByteSegment(wrapper, compressed);
+                compressedPackage = wrapper;
+                return true;
+            }
         }
 
         internal static bool TryDecompressPackage(object maybeCompressed, out object rawPackage)
@@ -180,6 +205,8 @@ namespace SkadiNet
                 int protocol = ReadInt(maybeCompressed);
                 int algo = ReadInt(maybeCompressed);
                 int originalSize = ReadInt(maybeCompressed);
+                if (protocol != CompressionProtocol || algo != CompressionAlgoDeflate || originalSize <= 0 || originalSize > MaxDecompressedPackageBytes)
+                    throw new InvalidDataException($"Unsupported SkadiNet compression header protocol={protocol}, algo={algo}, size={originalSize}");
 
                 int lengthPosition = GetPos(maybeCompressed);
                 int compressedSize = ReadInt(maybeCompressed);
@@ -189,16 +216,24 @@ namespace SkadiNet
                     compressedSize > MaxDecompressedPackageBytes)
                     throw new InvalidDataException($"Invalid SkadiNet compressed payload length {compressedSize}, remaining={remaining}.");
 
-                SetPos(maybeCompressed, lengthPosition);
-                byte[] compressed = ReadByteArray(maybeCompressed);
+                ArraySegment<byte> compressed;
+                int payloadPosition = GetPos(maybeCompressed);
+                if (TryGetReadableBuffer(maybeCompressed, out ArraySegment<byte> packet) && payloadPosition >= 0 &&
+                    payloadPosition <= packet.Count && compressedSize <= packet.Count - payloadPosition)
+                {
+                    compressed = new ArraySegment<byte>(packet.Array, packet.Offset + payloadPosition, compressedSize);
+                }
+                else
+                {
+                    // Custom readers/streams retain the public ZPackage semantics.
+                    SetPos(maybeCompressed, lengthPosition);
+                    byte[] copied = ReadByteArray(maybeCompressed);
+                    if (copied.Length != compressedSize)
+                        throw new InvalidDataException($"SkadiNet compression payload length mismatch expected={compressedSize}, actual={copied.Length}.");
+                    compressed = new ArraySegment<byte>(copied);
+                }
 
-                if (protocol != CompressionProtocol || algo != CompressionAlgoDeflate || originalSize <= 0 || originalSize > MaxDecompressedPackageBytes)
-                    throw new InvalidDataException($"Unsupported SkadiNet compression header protocol={protocol}, algo={algo}, size={originalSize}");
-                if (compressed == null || compressed.Length != compressedSize)
-                    throw new InvalidDataException($"SkadiNet compression payload length mismatch expected={compressedSize}, actual={compressed?.Length ?? 0}.");
-
-                byte[] raw = Inflate(compressed, originalSize);
-                rawPackage = NewPackage(raw);
+                rawPackage = InflatePackage(compressed, originalSize);
                 return true;
             }
             finally
@@ -221,38 +256,99 @@ namespace SkadiNet
             finally { SetPos(pkg, oldPos); }
         }
 
-        private static byte[] Deflate(byte[] raw)
+        private static bool TryGetOrdinaryStream(object package, out MemoryStream stream, out BinaryWriter writer)
         {
-            using (var output = new MemoryStream())
+            stream = null;
+            writer = null;
+            if (package == null || _streamReader == null || _writerReader == null || _readerReader == null)
+                return false;
+            stream = _streamReader(package) as MemoryStream;
+            writer = _writerReader(package) as BinaryWriter;
+            var reader = _readerReader(package) as BinaryReader;
+            return stream?.GetType() == typeof(MemoryStream) && writer?.GetType() == typeof(BinaryWriter) &&
+                reader?.GetType() == typeof(BinaryReader) && ReferenceEquals(writer.BaseStream, stream) &&
+                ReferenceEquals(reader.BaseStream, stream);
+        }
+
+        private static bool TryGetReadableBuffer(object package, out ArraySegment<byte> bytes)
+        {
+            bytes = default;
+            if (!TryGetOrdinaryStream(package, out MemoryStream stream, out BinaryWriter writer))
+                return false;
+            // Match GetArray's flush order without advancing the source position.
+            writer.Flush();
+            stream.Flush();
+            return stream.TryGetBuffer(out bytes);
+        }
+
+        private static void WriteByteSegment(object package, ArraySegment<byte> bytes)
+        {
+            if (TryGetOrdinaryStream(package, out MemoryStream stream, out BinaryWriter writer) &&
+                stream.TryGetBuffer(out ArraySegment<byte> destination) && !ReferenceEquals(destination.Array, bytes.Array))
             {
-                using (var ds = new DeflateStream(output, System.IO.Compression.CompressionLevel.Fastest, true))
-                    ds.Write(raw, 0, raw.Length);
-                return output.ToArray();
+                writer.Write(bytes.Count);
+                writer.Write(bytes.Array, bytes.Offset, bytes.Count);
+                return;
+            }
+            byte[] copy = new byte[bytes.Count];
+            Buffer.BlockCopy(bytes.Array, bytes.Offset, copy, 0, bytes.Count);
+            WriteByteArray(package, copy);
+        }
+
+        private static object InflatePackage(ArraySegment<byte> compressed, int expectedSize)
+        {
+            using (var input = new MemoryStream(compressed.Array, compressed.Offset, compressed.Count, false))
+            using (var inflater = new DeflateStream(input, CompressionMode.Decompress))
+            {
+                object result = NewPackage();
+                if (TryGetOrdinaryStream(result, out MemoryStream output, out _) && output.Length == 0 &&
+                    output.Position == 0 && output.CanWrite && output.TryGetBuffer(out _))
+                {
+                    // Inflate into the final package's own stream. It stays private until
+                    // exact-size validation succeeds, including the one-byte overflow probe.
+                    InflateInto(inflater, output, expectedSize);
+                    return result;
+                }
+
+                using (var fallback = new MemoryStream())
+                {
+                    InflateInto(inflater, fallback, expectedSize);
+                    return NewPackage(fallback.ToArray());
+                }
             }
         }
 
-        private static byte[] Inflate(byte[] compressed, int expectedSize)
+        internal static void InflateInto(Stream decompressed, MemoryStream output, int expectedSize)
         {
-            using (var input = new MemoryStream(compressed))
-            using (var ds = new DeflateStream(input, CompressionMode.Decompress))
-            using (var output = new MemoryStream(Math.Min(expectedSize, 1024 * 1024)))
-            {
-                var buffer = new byte[InflateBufferBytes];
-                int total = 0;
-                int read;
-                while ((read = ds.Read(buffer, 0, buffer.Length)) > 0)
-                {
-                    total += read;
-                    if (total > expectedSize || total > MaxDecompressedPackageBytes)
-                        throw new InvalidDataException($"Inflated payload exceeds declared size {expectedSize}.");
-                    output.Write(buffer, 0, read);
-                }
+            if (expectedSize <= 0 || expectedSize > MaxDecompressedPackageBytes)
+                throw new InvalidDataException($"Invalid inflated payload size {expectedSize}.");
 
-                byte[] raw = output.ToArray();
-                if (raw.Length != expectedSize)
-                    throw new InvalidDataException($"Inflated size mismatch expected={expectedSize}, actual={raw.Length}");
-                return raw;
+            // Do not allocate a claimed 64 MiB up front for a tiny malformed packet.
+            // Grow only after another byte actually arrives, like the previous streaming path.
+            output.SetLength(Math.Min(expectedSize, InitialInflateCapacity));
+            int total = 0;
+            while (total < expectedSize)
+            {
+                if (!output.TryGetBuffer(out ArraySegment<byte> bytes))
+                    throw new InvalidOperationException("Inflate output must expose its private buffer.");
+                if (total == bytes.Count)
+                {
+                    int next = decompressed.ReadByte();
+                    if (next < 0)
+                        throw new InvalidDataException($"Inflated size mismatch expected={expectedSize}, actual={total}.");
+                    output.SetLength(Math.Min(expectedSize, Math.Max(total + 1, total * 2)));
+                    if (!output.TryGetBuffer(out bytes))
+                        throw new InvalidOperationException("Inflate output must expose its private buffer.");
+                    bytes.Array[bytes.Offset + total++] = (byte)next;
+                }
+                int read = decompressed.Read(bytes.Array, bytes.Offset + total, bytes.Count - total);
+                if (read == 0 && total != expectedSize)
+                    throw new InvalidDataException($"Inflated size mismatch expected={expectedSize}, actual={total}.");
+                total += read;
             }
+            if (decompressed.ReadByte() != -1)
+                throw new InvalidDataException($"Inflated payload exceeds declared size {expectedSize}.");
+            output.Position = 0;
         }
     }
 }

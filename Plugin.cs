@@ -21,6 +21,9 @@ namespace SkadiNet
             ConfigSyncManager.Initialize();
             ModConfig.Bind(Config);
             ReflectionCache.Initialize();
+            SchedulerDiagnostics.Initialize();
+            AdaptiveSendWindow.Initialize();
+            CreatureSyncReduction.Initialize();
             ZSteamSocketRegisterGlobalCallbacksTransportPolicyPatch.Initialize();
             FeatureNegotiation.Initialize();
             PeerQualityMeter.Initialize();
@@ -31,6 +34,11 @@ namespace SkadiNet
 
             _harmony = new Harmony(PluginGuid);
             _harmony.PatchAll(typeof(Plugin).Assembly);
+            RawCandidateCache.Install();
+            SerializeWriterOptimization.Install();
+            DeserializeReaderOptimization.Install();
+            ReceivedSaveDirtyPatch.Install();
+            ValueComparisonOptimization.Install();
             DungeonLayerFilter.LogStartupStatus();
 
             Log.LogInfo($"{PluginName} {ModVersion} loaded. Master switch={(ModConfig.Enabled.Value ? "on" : "off")}. Stable core: throughput-based ZDO scheduling, Steam transport policy, micro-update reducer, peer quality, adaptive client ownership, optional dungeon layers, optional client stutter guard. Slider-gated features: scheduler={(EffectiveConfig.SchedulerEnabled ? "on" : "off")}, payload reducer={(EffectiveConfig.PayloadReducerEnabled ? "on" : "off")}, compression={(EffectiveConfig.CompressionEnabled ? "on" : "off")}, ClientStutterGuard={(EffectiveConfig.ClientStutterGuardEnabled ? "on" : "off")}.");
@@ -46,6 +54,14 @@ namespace SkadiNet
         {
             try
             {
+                RawCandidateCache.Shutdown();
+                ValueComparisonOptimization.Shutdown();
+                ReceivedSaveDirtyPatch.Shutdown();
+                SerializeWriterOptimization.Shutdown();
+                DeserializeReaderOptimization.Shutdown();
+                AdaptiveSendWindow.Shutdown();
+                SchedulerDiagnostics.Shutdown();
+                CreatureSyncReduction.Shutdown();
                 ClientStutterGuard.Shutdown();
                 DungeonLayerFilter.Shutdown();
                 ZSteamSocketRegisterGlobalCallbacksTransportPolicyPatch.Shutdown();

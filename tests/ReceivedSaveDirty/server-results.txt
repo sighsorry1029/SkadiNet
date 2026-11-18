@@ -1,0 +1,76 @@
+[mono-x64] pointer-size=8 runtime=C:\Program Files\Unity 6000.0.46f1\Editor\Data\MonoBleedingEdge\EmbedRuntime\mono-2.0-sgen.dll
+﻿Original=C:\Users\blizz\.codex\references\valheim\snapshots\dedicated-server-b26266951-windows-x64-20261029T094713Z-depot-restored\original\valheim_server_Data\Managed\assembly_valheim.dll MVID=0c8e996c-a46e-4ffe-a553-04d51c157a54
+cant resolve internal call to "UnityEngine.Application::get_persistentDataPath_Injected" (tested without signature also)
+OK Clean already-mapped ordinary and portal objects have no save candidates
+OK Original RPC_ZDOData accepted new revision/value
+OK Original unchanged-position remote update left save marks clean
+OK Original GetSaveClonePerChunk omits accepted changed ordinary object
+LOG: Installed allocation-reduced ZDO readers; field order and received package format remain unchanged.
+OK Product allocation-reduced reader is active
+LOG: Installed server receive save marking for persistent ZDOs and portals.
+OK Product receive callsite marking installs
+OK Receive marking does not disable the reader optimization
+OK Accepted ordinary value/revision remain original
+OK Receive hook does not change packet bytes
+OK Existing fixed-position persistent update enters original save candidates
+OK Existing portal data marks its separate save bucket
+OK Existing portal enters original portal save candidates
+OK Equal and lower revisions still skip Deserialize and marking
+OK Owner-only stale-data branch stays unchanged
+OK Unknown peer still returns before accepting data or marking
+OK Client receive behavior stays unchanged without new save work
+OK Always nonpersistent update adds no save work
+OK Nonpersistent to persistent transition enters save candidates
+OK Persistent to nonpersistent preserves original behavior; prior disk removal policy is outside this fix
+OK Persistent to nonpersistent portal is not reclassified or removed by this fix
+OK Original create path handles a new persistent ZDO
+OK New persistent ZDO is marked after successful Deserialize
+OK New nonpersistent ZDO stays unsaved
+OK Original new portal registration and save selection remain intact
+OK Update before save selection is selected: completion=True
+OK During-save ordinary/portal updates use bucket 1: completion=True
+OK Save completion retains pending ordinary/portal work: completion=True
+OK Following save selects both pending objects: completion=True
+OK Update before save selection is selected: completion=False
+OK During-save ordinary/portal updates use bucket 1: completion=False
+OK Save completion retains pending ordinary/portal work: completion=False
+OK Following save selects both pending objects: completion=False
+OK Truncated first object propagates original receive failure
+OK Failed first Deserialize is not marked successful
+OK Original revision-before-Deserialize ordering is retained on failure
+OK Truncated later object propagates original receive failure
+OK Earlier successful object is marked despite later Deserialize failure
+OK Earlier successful object still enters save candidates after later failure
+OK Truncated outer terminator does not erase earlier success marking
+OK Same-sector remote movement and save marking coexist
+OK Cross-sector invalidation/relocation behavior remains intact
+OK New tombstoned ZDO still transfers owner and queues original destruction
+OK Marker does not bypass Deserialize or alter tombstone data revision
+OK Late foreign receive hook suspends added marker
+OK Late hook fallback retains original receive behavior
+LOG: Skipped received ZDO save marking; original receiving and saving remain active: Receive handler already has another hook.
+OK Pre-existing foreign receive hook prevents installation
+OK Product fallback preserves the foreign hook
+LOG: Installed server receive save marking for persistent ZDOs and portals.
+OK Explicit clean reinstall succeeds
+OK Foreign receive transpiler also suspends marker
+OK Foreign transpiler fallback retains receiving
+OK Removing late foreign hook restores reviewed receive contract
+OK Missing Deserialize boundary fails without inserting partial hook
+OK Reader optimization remains active after all receive cases
+OK Master OFF preserves original receive marking
+OK Shutdown removes only the product receive hook
+OK Reader remains active after receive feature shutdown
+PASS 56 assertions. Original receive/save selection plus actual product hooks. No disk save, world load or network.
+﻿[mono-x64] mono_main returned after runtime cleanup: exit=0
+
+Your mono runtime and class libraries are out of sync.
+The out of sync library is: C:\Users\blizz\.codex\references\valheim\snapshots\dedicated-server-b26266951-windows-x64-20261029T094713Z-depot-restored\original\valheim_server_Data\Managed\UnityEngine.CoreModule.dll
+
+When you update one from git you need to update, compile and install
+the other too.
+Do not report this as a bug unless you're sure you have updated correctly:
+you probably have a broken mono install.
+If you see other errors or faults after this message they are probably related
+and you need to fix your mono install first.
+NativeHostExit=0

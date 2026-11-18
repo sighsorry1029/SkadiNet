@@ -6,6 +6,27 @@ using UnityEngine;
 
 namespace SkadiNet
 {
+    // Only the creature-specific, already-decided write bypasses the generic filter.
+    // Nested setters restore the previous scope; unrelated ZDOs/keys keep normal policy.
+    internal readonly struct CreatureQuaternionWriteScope : IDisposable
+    {
+        [ThreadStatic] private static object _zdo;
+        [ThreadStatic] private static int _hash;
+        private readonly object _previousZdo;
+        private readonly int _previousHash;
+
+        internal CreatureQuaternionWriteScope(object zdo, int hash)
+        {
+            _previousZdo = _zdo;
+            _previousHash = _hash;
+            _zdo = zdo;
+            _hash = hash;
+        }
+
+        internal static bool Contains(object zdo, int hash) => zdo != null && ReferenceEquals(_zdo, zdo) && _hash == hash;
+        public void Dispose() { _zdo = _previousZdo; _hash = _previousHash; }
+    }
+
     internal enum PayloadCullValueKind : byte
     {
         Vector3,
@@ -181,6 +202,7 @@ namespace SkadiNet
 
         private static bool Prefix(object __instance, int __0, Quaternion __1)
         {
+            if (CreatureQuaternionWriteScope.Contains(__instance, __0)) return true;
             if (!EffectiveConfig.PayloadReducerEnabled) return true;
             if (__instance == null || ReflectionCache.ZDOGetQuaternionMethod == null) return true;
 

@@ -1,0 +1,18 @@
+[mono-x64] pointer-size=8 runtime=C:\Program Files\Unity 6000.0.46f1\Editor\Data\MonoBleedingEdge\EmbedRuntime\mono-2.0-sgen.dll
+﻿LOG: Installed allocation-reduced ZDO readers; field order and received package format remain unchanged.
+LOG: Deserialize allocation contract changed; original/current body retained: Reader/setter callback construction changed.
+LOG: Deserialize allocation contract changed; original/current body retained: Branch enters callback construction.
+LOG: Deserialize allocation contract changed; original/current body retained: Deserialize reader count changed.
+LOG: Deserialize allocation contract changed; original/current body retained: Reader/setter callback construction changed.
+LOG: Deserialize allocation contract changed; original/current body retained: Deserialize body boundaries changed.
+MEASURE empty: 0 -> 0 bytes/call; 0.50 -> 0.84 ms / 20000 calls
+MEASURE connection-only: 1816 -> 24 bytes/call; 4.24 -> 3.18 ms / 20000 calls
+MEASURE one-int: 1792 -> 0 bytes/call; 4.69 -> 3.40 ms / 20000 calls
+MEASURE all-seven: 1864 -> 72 bytes/call; 21.00 -> 18.61 ms / 20000 calls
+MEASURE 511-ints: 1792 -> 0 bytes/call; 536.61 -> 505.64 ms / 20000 calls
+LOG: Skipped ZDO reader optimization; original deserialization remains active: Related deserialization hooks are already installed.
+LOG: Installed allocation-reduced ZDO readers; field order and received package format remain unchanged.
+PASS: 1776 assertions; original MVID=0c8e996c-a46e-4ffe-a553-04d51c157a54
+Untouched original DLL/Harmony Deserialize execution. No engine stubs; no Unity world/live networking.
+﻿[mono-x64] mono_main returned after runtime cleanup: exit=0
+NativeHostExit=0

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <GameManaged Condition="'$(GameManaged)' == ''">C:/Program Files (x86)/Steam/steamapps/common/Valheim/valheim_Data/Managed</GameManaged>
+    <BepCore Condition="'$(BepCore)' == ''">C:/Program Files (x86)/Steam/steamapps/common/Valheim/BepInEx/core</BepCore>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Networking/ZPackageTools.cs" Link="ZPackageTools.cs" />
+    <Compile Include="../../Reflection/ReflectionDelegateFactory.cs" Link="ReflectionDelegateFactory.cs" />
+    <Reference Include="0Harmony"><HintPath>$(BepCore)/0Harmony.dll</HintPath></Reference>
+    <Reference Include="MonoMod.Utils"><HintPath>$(BepCore)/MonoMod.Utils.dll</HintPath></Reference>
+    <Reference Include="MonoMod.RuntimeDetour"><HintPath>$(BepCore)/MonoMod.RuntimeDetour.dll</HintPath></Reference>
+    <Reference Include="Mono.Cecil"><HintPath>$(BepCore)/Mono.Cecil.dll</HintPath></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(GameManaged)/UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System.IO.Compression" />
+  </ItemGroup>
+</Project>

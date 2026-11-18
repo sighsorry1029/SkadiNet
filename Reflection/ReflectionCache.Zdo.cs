@@ -86,7 +86,6 @@ namespace SkadiNet
             ZNetSceneTempCurrentObjectsField = SilentField(ZNetSceneType, "m_tempCurrentObjects");
             ZNetSceneTempCurrentDistantObjectsField = SilentField(ZNetSceneType, "m_tempCurrentDistantObjects");
 
-            SendZDOsMethod = FindSendZdosMethod();
             ZDOGetVec3Method = AccessTools.Method(ZDOType, "GetVec3", new[] { typeof(int), typeof(UnityEngine.Vector3) });
             ZDOGetQuaternionMethod = AccessTools.Method(ZDOType, "GetQuaternion", new[] { typeof(int), typeof(UnityEngine.Quaternion) });
             ZDOGetPositionMethod = AccessTools.Method(ZDOType, "GetPosition", Type.EmptyTypes);
@@ -104,11 +103,14 @@ namespace SkadiNet
             Type sectorType = AccessTools.TypeByName("Vector2s");
             Type simulationDistanceType = AccessTools.TypeByName("SimulationDistance");
             Type zdoListType = ZDOType == null ? null : typeof(List<>).MakeGenericType(ZDOType);
+            Type peerType = ZDOManType?.GetNestedType("ZDOPeer", BindingFlags.Public | BindingFlags.NonPublic);
+            SendZDOsMethod = FindSendZdosMethod(peerType);
             ZDOManFindSectorObjectsMethod = sectorType == null || simulationDistanceType == null || zdoListType == null
                 ? null
                 : AccessTools.Method(ZDOManType, "FindSectorObjects", new[] { sectorType, simulationDistanceType, zdoListType, zdoListType });
-            ZDOManCreateSyncListMethod = FindCreateSyncListMethod();
-            Type peerType = ZDOManType?.GetNestedType("ZDOPeer", BindingFlags.Public | BindingFlags.NonPublic);
+            ZDOManCreateSyncListMethod = peerType == null || zdoListType == null
+                ? null
+                : AccessTools.Method(ZDOManType, "CreateSyncList", new[] { peerType, zdoListType });
             ZDOManServerSortSendZdosMethod = peerType == null || zdoListType == null
                 ? null
                 : AccessTools.Method(ZDOManType, "ServerSortSendZDOS", new[] { zdoListType, typeof(UnityEngine.Vector3), peerType });
@@ -134,19 +136,8 @@ namespace SkadiNet
             InitializeZdoExtraDataReflection();
         }
 
-        private static MethodInfo FindCreateSyncListMethod()
+        private static MethodInfo FindSendZdosMethod(Type peerType)
         {
-            if (ZDOManType == null || ZDOType == null) return null;
-            Type peerType = ZDOManType.GetNestedType("ZDOPeer", BindingFlags.Public | BindingFlags.NonPublic);
-            if (peerType == null) return null;
-            Type listType = typeof(System.Collections.Generic.List<>).MakeGenericType(ZDOType);
-            return AccessTools.Method(ZDOManType, "CreateSyncList", new[] { peerType, listType });
-        }
-
-        private static MethodInfo FindSendZdosMethod()
-        {
-            if (ZDOManType == null) return null;
-            Type peerType = ZDOManType.GetNestedType("ZDOPeer", BindingFlags.Public | BindingFlags.NonPublic);
             if (peerType == null) return null;
 
             foreach (MethodInfo method in ZDOManType.GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))

@@ -104,7 +104,7 @@ namespace SkadiNet
             ZdoType = list.GetGenericArguments()[0];
             Type zones = manager.Assembly.GetType("ZoneSystem", true);
             Type netPeer = manager.Assembly.GetType("ZNetPeer", true);
-            Type zdoPeer = manager.GetNestedType("ZDOPeer", BindingFlags.NonPublic);
+            Type zdoPeer = manager.GetNestedType("ZDOPeer", BindingFlags.Public | BindingFlags.NonPublic);
             if (zdoPeer == null) throw new InvalidOperationException("ZDO peer type unavailable");
             PeerNetField = Field(zdoPeer, "m_peer", netPeer, false);
             PeerPositionField = Field(netPeer, "m_refPos", typeof(UnityEngine.Vector3), false);

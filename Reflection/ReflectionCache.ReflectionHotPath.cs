@@ -53,37 +53,5 @@ namespace SkadiNet
                 return field;
             }
         }
-
-        internal static bool TryReadKeyValueKey(object entry, out int key)
-        {
-            key = 0;
-            if (entry == null) return false;
-
-            try
-            {
-                PropertyInfo keyProperty = GetKeyProperty(entry.GetType());
-                if (keyProperty == null) return false;
-                object rawKey = keyProperty.GetValue(entry, null);
-                key = Convert.ToInt32(rawKey);
-                return true;
-            }
-            catch { return false; }
-        }
-
-        private static PropertyInfo GetKeyProperty(Type type)
-        {
-            if (type == null) return null;
-
-            lock (KeyPropertiesByType)
-            {
-                if (!KeyPropertiesByType.TryGetValue(type, out PropertyInfo keyProperty))
-                {
-                    keyProperty = type.GetProperty("Key");
-                    KeyPropertiesByType[type] = keyProperty;
-                }
-
-                return keyProperty;
-            }
-        }
     }
 }

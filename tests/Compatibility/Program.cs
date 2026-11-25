@@ -68,7 +68,8 @@ internal static class Program
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
     }
 
-    private static Assembly Load(string path) => Assembly.Load(File.ReadAllBytes(path));
+    private static Assembly Load(string path) => Type.GetType("Mono.Runtime") != null
+        ? Assembly.LoadFrom(path) : Assembly.Load(File.ReadAllBytes(path));
     private static Assembly Resolve(object sender, ResolveEventArgs args)
     {
         string name = new AssemblyName(args.Name).Name;
@@ -100,29 +101,37 @@ internal static class Program
     }
     private static void Classification()
     {
-        var idType = game.GetType("ZDOID");
         var extra = game.GetType("ZDOExtraData");
         Type[] types = { typeof(float), unity.GetType("UnityEngine.Vector3"), unity.GetType("UnityEngine.Quaternion"), typeof(int), typeof(long), typeof(string), typeof(byte[]) };
         object[] values = { 1f, Activator.CreateInstance(types[1]), Activator.CreateInstance(types[2]), 1, 1L, "value", new byte[] { 1, 2 } };
         string[] storage = { "s_floats", "s_vec3", "s_quats", "s_ints", "s_longs", "s_strings", "s_byteArrays" };
+        // Seed original storage without invoking the game's pool in the desktop CLR.
+        void Seed(object zdo, int i, string name)
+        {
+            object id = zdo.GetType().GetField("m_uid").GetValue(zdo);
+            object key = game.GetType("ZDOVars").GetField(name).GetValue(null);
+            var store = (IDictionary)extra.GetField(storage[i], All).GetValue(null);
+            Type dictionaryType = store.GetType().GetGenericArguments()[1];
+            object dictionary = Activator.CreateInstance(dictionaryType);
+            dictionaryType.GetMethod("Add", new[] { typeof(int), types[i] }).Invoke(dictionary, new[] { key, values[i] });
+            store.Add(id, dictionary);
+        }
         foreach (string name in new[] { "s_playerID", "s_rudder", "s_health" })
             for (int i = 0; i < types.Length; i++)
             {
                 object zdo = NewZdo();
-                object id = zdo.GetType().GetField("m_uid").GetValue(zdo);
-                object key = game.GetType("ZDOVars").GetField(name).GetValue(null);
-                // Seed isolated original storage directly. Dedicated-server Pool<T>.Create
-                // depends on Mono's netstandard facade, which desktop CLR cannot execute.
-                // The unchanged original GetData and the mod's actual classifier run below.
-                var store = (IDictionary)extra.GetField(storage[i], All).GetValue(null);
-                Type dictionaryType = store.GetType().GetGenericArguments()[1];
-                object dictionary = Activator.CreateInstance(dictionaryType);
-                dictionaryType.GetMethod("Add", new[] { typeof(int), types[i] }).Invoke(dictionary, new[] { key, values[i] });
-                store.Add(id, dictionary);
+                Seed(zdo, i, name);
                 Classify(zdo, name == "s_playerID", name == "s_rudder", name + "/group" + i);
             }
         Classify(NewZdo(), false, false, "empty data");
         Classify(null, true, false, "null ZDO");
+        object mixed = NewZdo();
+        object mixedId = mixed.GetType().GetField("m_uid").GetValue(mixed);
+        Seed(mixed, 0, "s_rudder");
+        Seed(mixed, 5, "s_playerID");
+        Classify(mixed, true, true, "a later player key protects a ship-like object");
+        ((IDictionary)extra.GetField(storage[5], All).GetValue(null)).Remove(mixedId);
+        Classify(mixed, false, true, "the next ownership scan sees the current groups");
         var field = Cache.GetField("ZDOExtraDataGetDataMethod", All);
         object reader = field.GetValue(null);
         field.SetValue(null, null);
@@ -133,9 +142,9 @@ internal static class Program
         Call(Policy, "Initialize");
         foreach (object invalid in new object[] { null, 123, new object[] { new object() } })
         {
-            object[] args = { invalid, false, false };
+            object[] args = { 0, invalid, false, false };
             Call(Policy, "ClassifyGroup", args);
-            Check((bool)args[1], "invalid group fails closed");
+            Check((bool)args[2], "invalid group fails closed");
         }
         int critical = (int)game.GetType("ZDOVars").GetField("s_health").GetValue(null);
         Check((bool)Call(Policy, "ShouldNeverCull", critical), "critical key protected");

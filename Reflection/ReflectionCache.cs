@@ -7,12 +7,10 @@ namespace SkadiNet
     internal static partial class ReflectionCache
     {
         private static readonly Dictionary<Type, Dictionary<string, FieldInfo>> FieldCache = new Dictionary<Type, Dictionary<string, FieldInfo>>();
-        private static readonly Dictionary<Type, PropertyInfo> KeyPropertiesByType = new Dictionary<Type, PropertyInfo>();
 
         internal static void Initialize()
         {
             FieldCache.Clear();
-            KeyPropertiesByType.Clear();
 
             InitializeNetReflection();
             InitializeZdoReflection();

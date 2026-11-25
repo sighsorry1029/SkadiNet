@@ -1,6 +1,6 @@
 ﻿using System;
-using System.Collections;
 using System.Collections.Generic;
+using System.Linq.Expressions;
 using System.Reflection;
 
 namespace SkadiNet
@@ -11,10 +11,28 @@ namespace SkadiNet
         private static readonly HashSet<int> CriticalHashes = new HashSet<int>();
         private static readonly HashSet<int> PlayerLikeHashes = new HashSet<int>();
         private static readonly HashSet<int> ShipLikeHashes = new HashSet<int>();
-        private static bool _ownershipReady;
+        private static GroupKeys[] _groups;
         private static bool _loggedClassificationFailure;
 
-        internal static bool OwnershipReady => _ownershipReady;
+        internal static bool OwnershipReady => _groups != null;
+
+        // Both the older lists and the array-backed views expose Count and an int indexer.
+        // Bind against each exact out type once, so individual keys need no boxing or reflection.
+        private sealed class GroupKeys
+        {
+            internal readonly Func<object, int> Count;
+            internal readonly Func<object, int, int> KeyAt;
+
+            internal GroupKeys(Type groupType)
+            {
+                var group = Expression.Parameter(typeof(object), "group");
+                var index = Expression.Parameter(typeof(int), "index");
+                var typed = Expression.Convert(group, groupType);
+                Count = Expression.Lambda<Func<object, int>>(Expression.Property(typed, "Count"), group).Compile();
+                var entry = Expression.Property(typed, "Item", index);
+                KeyAt = Expression.Lambda<Func<object, int, int>>(Expression.Property(entry, "Key"), group, index).Compile();
+            }
+        }
 
         internal static void Initialize()
         {
@@ -22,7 +40,7 @@ namespace SkadiNet
             CriticalHashes.Clear();
             PlayerLikeHashes.Clear();
             ShipLikeHashes.Clear();
-            _ownershipReady = false;
+            _groups = null;
             _loggedClassificationFailure = false;
 
             Type vars = ReflectionCache.ZDOVarsType;
@@ -63,17 +81,24 @@ namespace SkadiNet
                 if (shipLike) ShipLikeHashes.Add(hash);
             }
 
-            _ownershipReady =
-                KnownHashes.Count > 0 &&
-                PlayerLikeHashes.Count > 0 &&
-                ShipLikeHashes.Count > 0 &&
-                ReflectionCache.ZDOExtraDataGetDataMethod != null;
-            if (!_ownershipReady)
+            var reader = ReflectionCache.ZDOExtraDataGetDataMethod;
+            if (KnownHashes.Count == 0 || PlayerLikeHashes.Count == 0 || ShipLikeHashes.Count == 0 || reader == null)
             {
                 Plugin.Log?.LogWarning("ZDO ownership classification is incomplete; adaptive ownership will fail closed.");
                 return;
             }
-
+            try
+            {
+                ParameterInfo[] parameters = reader.GetParameters();
+                var groups = new GroupKeys[parameters.Length - 2]; // exclude ID and connection
+                for (int i = 0; i < groups.Length; i++)
+                    groups[i] = new GroupKeys(parameters[i + 1].ParameterType.GetElementType());
+                _groups = groups;
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log?.LogWarning($"Cannot read ZDO ownership keys; adaptive ownership will fail closed: {ex.Message}");
+            }
         }
 
         internal static bool ShouldNeverCull(int hash)
@@ -87,7 +112,7 @@ namespace SkadiNet
         {
             playerLike = false;
             shipLike = false;
-            if (!_ownershipReady || zdo == null)
+            if (!OwnershipReady || zdo == null)
             {
                 playerLike = true;
                 return;
@@ -108,12 +133,11 @@ namespace SkadiNet
                     FailClassification(ref playerLike, "missing extra-data reader");
                     return;
                 }
-                // GetData copies all seven groups. Keep the results local to this scan;
-                // the connection output is not an ownership-classification policy.
+                // 1.0.30 returns views of live storage. Consume them during this scan only.
                 object[] groups = { id, null, null, null, null, null, null, null, null };
                 reader.Invoke(null, groups);
-                for (int i = 1; i <= 7; i++)
-                    if (ClassifyGroup(groups[i], ref playerLike, ref shipLike)) return;
+                for (int i = 0; i < _groups.Length; i++)
+                    if (ClassifyGroup(i, groups[i + 1], ref playerLike, ref shipLike)) return;
             }
             catch (Exception ex)
             {
@@ -121,21 +145,16 @@ namespace SkadiNet
             }
         }
 
-        private static bool ClassifyGroup(object list, ref bool playerLike, ref bool shipLike)
+        private static bool ClassifyGroup(int index, object group, ref bool playerLike, ref bool shipLike)
         {
             try
             {
-                if (list == null)
-                    return FailClassification(ref playerLike, "missing extra-data group");
-                if (!(list is IEnumerable enumerable))
-                    return FailClassification(ref playerLike, $"unexpected extra-data type {list.GetType().FullName}");
-
-                foreach (object entry in enumerable)
+                GroupKeys keys = _groups[index];
+                int count = keys.Count(group);
+                if (count < 0) return FailClassification(ref playerLike, "invalid extra-data group count");
+                for (int i = 0; i < count; i++)
                 {
-                    if (entry == null)
-                        return FailClassification(ref playerLike, "null extra-data entry");
-                    if (!ReflectionCache.TryReadKeyValueKey(entry, out int key))
-                        return FailClassification(ref playerLike, $"unsupported extra-data entry {entry.GetType().FullName}");
+                    int key = keys.KeyAt(group, i);
                     if (PlayerLikeHashes.Contains(key))
                     {
                         playerLike = true;

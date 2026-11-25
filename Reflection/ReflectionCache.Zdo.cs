@@ -160,24 +160,32 @@ namespace SkadiNet
             Type connectionType = AccessTools.TypeByName("ZDOConnection");
             if (ZDOExtraDataType == null || ZDOIDType == null || connectionType == null) return;
 
-            MethodInfo method = ZDOExtraDataType.GetMethod("GetData", BindingFlags.Public | BindingFlags.Static,
-                null, new[]
-                {
-                    ZDOIDType,
-                    typeof(List<KeyValuePair<int, float>>).MakeByRefType(),
-                    typeof(List<KeyValuePair<int, UnityEngine.Vector3>>).MakeByRefType(),
-                    typeof(List<KeyValuePair<int, UnityEngine.Quaternion>>).MakeByRefType(),
-                    typeof(List<KeyValuePair<int, int>>).MakeByRefType(),
-                    typeof(List<KeyValuePair<int, long>>).MakeByRefType(),
-                    typeof(List<KeyValuePair<int, string>>).MakeByRefType(),
-                    typeof(List<KeyValuePair<int, byte[]>>).MakeByRefType(),
-                    connectionType.MakeByRefType()
-                }, null);
-            if (method == null || method.ReturnType != typeof(void)) return;
+            ZDOExtraDataGetDataMethod = FindGetData(connectionType, typeof(List<>)) ??
+                FindGetData(connectionType, Type.GetType("FastIterableKeyValues`2, assembly_utils", false));
+        }
+
+        private static MethodInfo FindGetData(Type connectionType, Type groupDefinition)
+        {
+            if (groupDefinition == null) return null;
+            Type[] values = { typeof(float), typeof(UnityEngine.Vector3), typeof(UnityEngine.Quaternion),
+                typeof(int), typeof(long), typeof(string), typeof(byte[]) };
+            var signature = new Type[values.Length + 2];
+            signature[0] = ZDOIDType;
+            for (int i = 0; i < values.Length; i++)
+            {
+                Type group = groupDefinition == typeof(List<>)
+                    ? typeof(List<>).MakeGenericType(typeof(KeyValuePair<,>).MakeGenericType(typeof(int), values[i]))
+                    : groupDefinition.MakeGenericType(typeof(int), values[i]);
+                signature[i + 1] = group.MakeByRefType();
+            }
+            signature[signature.Length - 1] = connectionType.MakeByRefType();
+            MethodInfo method = ZDOExtraDataType.GetMethod("GetData",
+                BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly, null, signature, null);
+            if (method == null || method.ReturnType != typeof(void)) return null;
             ParameterInfo[] parameters = method.GetParameters();
             for (int i = 1; i < parameters.Length; i++)
-                if (!parameters[i].IsOut) return;
-            ZDOExtraDataGetDataMethod = method;
+                if (!parameters[i].IsOut) return null;
+            return method;
         }
     }
 }

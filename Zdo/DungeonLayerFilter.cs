@@ -14,6 +14,7 @@ namespace SkadiNet
         private const string DungeonSplitterGuid = "dungeon_splitter";
         private const double TeleportFloorWaitSeconds = 8d;
         private static readonly int LocationProxyHash = StableHash("LocationProxy");
+        private static readonly DungeonSnowAreas SnowAreas = new DungeonSnowAreas();
         private static HashSet<int> _alwaysLoad = new HashSet<int>();
         private static HashSet<int> _alwaysSend = new HashSet<int>();
         private static HashSet<int> _customAlwaysSend = new HashSet<int>();
@@ -79,6 +80,7 @@ namespace SkadiNet
 
         internal static void Shutdown()
         {
+            SnowAreas.Clear();
             _active = false;
             if (ModConfig.DungeonLayerFiltering != null)
                 ModConfig.DungeonLayerFiltering.SettingChanged -= OnLayerSettingChanged;
@@ -169,6 +171,7 @@ namespace SkadiNet
 
         internal static void RefreshPrefabPolicies()
         {
+            SnowAreas.Clear();
             var alwaysLoad = CreateBaseAlwaysLoad();
             var alwaysSend = CreateBaseAlwaysSend();
 
@@ -462,14 +465,15 @@ namespace SkadiNet
             bool allowAlwaysLoad,
             bool allowAlwaysSend)
         {
-            if (objects == null) return;
+            if (objects == null || objects.Count == 0) return;
+            object world = SnowAreas.BeginBatch();
 
             int originalCount = objects.Count;
             int keptCount = 0;
             for (int i = 0; i < originalCount; i++)
             {
                 object zdo = objects[i];
-                if (!ShouldKeep(zdo, dungeon, allowPrevious, previousDungeon, allowAlwaysLoad, allowAlwaysSend)) continue;
+                if (!ShouldKeep(zdo, world, dungeon, allowPrevious, previousDungeon, allowAlwaysLoad, allowAlwaysSend)) continue;
                 if (keptCount != i) objects[keptCount] = zdo;
                 keptCount++;
             }
@@ -480,6 +484,7 @@ namespace SkadiNet
 
         private static bool ShouldKeep(
             object zdo,
+            object world,
             bool dungeon,
             bool allowPrevious,
             bool previousDungeon,
@@ -490,6 +495,7 @@ namespace SkadiNet
 
             bool zdoDungeon = IsDungeon(position);
             if (zdoDungeon == dungeon || (allowPrevious && zdoDungeon == previousDungeon)) return true;
+            if (SnowAreas.RequiresBothLayers(world, position)) return true;
             if (!allowAlwaysLoad && !allowAlwaysSend) return false;
             if (!ZdoReflection.TryGetPrefabHash(zdo, out int prefabHash)) return true;
             if (allowAlwaysLoad && _alwaysLoad.Contains(prefabHash)) return true;
@@ -643,6 +649,7 @@ namespace SkadiNet
 
         private static void OnLayerSettingChanged(object sender, EventArgs args)
         {
+            SnowAreas.Clear();
             ResetClientLayerState();
             RefreshActive();
         }

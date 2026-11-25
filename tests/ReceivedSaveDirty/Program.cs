@@ -19,13 +19,33 @@ internal static class Program
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate float Clock();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int Offset();
     static readonly Clock FakeClock=()=>1f; static readonly Offset FakeOffset=()=>0;
+    [StructLayout(LayoutKind.Sequential)] struct Rotation { public float X, Y, Z, W; }
+    [StructLayout(LayoutKind.Sequential)] struct Angles { public float X, Y, Z; }
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void Euler(ref Rotation rotation, out Angles angles);
+    static readonly Euler IdentityEuler = ToIdentityEuler;
+    static bool unsupportedRotation;
+
+    static void ToIdentityEuler(ref Rotation rotation, out Angles angles)
+    {
+        if (rotation.X != 0f || rotation.Y != 0f || rotation.Z != 0f || rotation.W != 1f)
+            unsupportedRotation = true;
+        angles = default;
+    }
     static int Main(string[] args)
     {
         if(args.Length<3)return 2;
         AppDomain.CurrentDomain.AssemblyResolve+=(_,e)=>{foreach(string dir in args.Skip(1).Take(2)){string path=Path.Combine(dir,new AssemblyName(e.Name).Name+".dll");if(File.Exists(path))return Assembly.LoadFrom(path);}return null;};
         mono_add_internal_call("UnityEngine.Time::get_time",Marshal.GetFunctionPointerForDelegate(FakeClock));
         mono_add_internal_call("UnityEngine.Object::GetOffsetOfInstanceIDInCPlusPlusObject",Marshal.GetFunctionPointerForDelegate(FakeOffset));
-        try{return (int)typeof(Program).Assembly.GetType("Checks").GetMethod("Run",BindingFlags.NonPublic|BindingFlags.Static).Invoke(null,new object[]{args});}catch(Exception ex){TextConsole.Error.WriteLine(ex);return 1;}
+        // Valheim 1.0.30 initializes ZDO's shared identity rotation through this Unity call.
+        mono_add_internal_call("UnityEngine.Quaternion::Internal_ToEulerRad_Injected",Marshal.GetFunctionPointerForDelegate(IdentityEuler));
+        try
+        {
+            int result=(int)typeof(Program).Assembly.GetType("Checks").GetMethod("Run",BindingFlags.NonPublic|BindingFlags.Static).Invoke(null,new object[]{args});
+            if (unsupportedRotation) throw new InvalidOperationException("Test fixture received a nonidentity quaternion.");
+            return result;
+        }
+        catch(Exception ex){TextConsole.Error.WriteLine(ex);return 1;}
     }
 }
 internal static class Checks
@@ -69,6 +89,9 @@ internal static class Checks
         var log=new BepInEx.Logging.ManualLogSource("ReceivedSaveDirtyTest");log.LogEvent+=(s,e)=>TextConsole.WriteLine("LOG: "+e.Data);
         mod.GetType("SkadiNet.Plugin").GetField("Log",F).SetValue(null,log);
         var harness=new Harmony("received-save-dirty.tests.environment");
+        var observer = mod.GetType("SkadiNet.ClientStutterGuardZdoDataPatch", true);
+        var plugin = new Harmony((string)mod.GetType("SkadiNet.Plugin", true).GetField("PluginGuid", F).GetRawConstantValue());
+        var receive = typeof(ZDOMan).GetMethod("RPC_ZDOData", F);
         harness.Patch(AccessTools.PropertyGetter(typeof(Application),"persistentDataPath"),prefix:new HarmonyMethod(typeof(Checks),nameof(FakePath)));
         harness.Patch(AccessTools.Method(typeof(ZLog),"Log"),prefix:new HarmonyMethod(typeof(Checks),nameof(SkipLog)));
         try
@@ -79,6 +102,9 @@ internal static class Checks
             Check(ordinary.GetInt(99)==20 && ordinary.DataRevision==2,"Original RPC_ZDOData accepted new revision/value");
             Check(dirty[0].Count==0 && !portalDirty[0],"Original unchanged-position remote update left save marks clean");
             Check(SaveCandidates().Count==0,"Original GetSaveClonePerChunk omits accepted changed ordinary object");
+            plugin.CreateClassProcessor(observer).Patch();
+            Check(Harmony.GetPatchInfo(receive).Prefixes.Any(p => p.owner == plugin.Id && p.PatchMethod == observer.GetMethod("Prefix", F)),
+                "Production stutter observer registered before save marker");
             Invoke(reader,"Install");Check((bool)Invoke(reader,"CanOptimize"),"Product allocation-reduced reader is active");
             Invoke(feature,"Install");Check((bool)Invoke(feature,"CanMark"),"Product receive callsite marking installs");
             Check((bool)Invoke(reader,"CanOptimize"),"Receive marking does not disable the reader optimization");
@@ -88,16 +114,19 @@ internal static class Checks
             PartialPackets();
             MovementAndTombstones();
             HookBoundaries();
+            ObserverBoundaries(plugin, observer, receive);
             Check((bool)Invoke(reader,"CanOptimize"),"Reader optimization remains active after all receive cases");
             SetMaster(false);Setup();Receive(ordinary,2,20);
             Check(dirty[0].Count==0 && !portalDirty[0],"Master OFF preserves original receive marking");
             SetMaster(true);Invoke(feature,"Shutdown");Setup();Receive(ordinary,2,20);
             Check(dirty[0].Count==0 && !portalDirty[0],"Shutdown removes only the product receive hook");
+            Check(Harmony.GetPatchInfo(receive).Prefixes.Any(p => p.owner == plugin.Id && p.PatchMethod == observer.GetMethod("Prefix", F)),
+                "Save feature shutdown leaves stutter observer installed");
             Check((bool)Invoke(reader,"CanOptimize"),"Reader remains active after receive feature shutdown");
             TextConsole.WriteLine("PASS "+checks+" assertions. Original receive/save selection plus actual product hooks. No disk save, world load or network.");
             return 0;
         }
-        finally{Invoke(feature,"Shutdown");Invoke(reader,"Shutdown");harness.UnpatchSelf();}
+        finally{Invoke(feature,"Shutdown");Invoke(reader,"Shutdown");plugin.UnpatchSelf();harness.UnpatchSelf();}
     }
     static object Invoke(Type type,string name,params object[] args)=>type.GetMethod(name,F).Invoke(null,args);
     static void SetMaster(bool enabled)=>((ConfigEntry<bool>)mod.GetType("SkadiNet.ModConfig").GetField("Enabled",F).GetValue(null)).Value=enabled;
@@ -211,6 +240,28 @@ internal static class Checks
         Check(!unchanged.Any(c=>c.operand is MethodInfo m&&m.DeclaringType==feature),"Missing Deserialize boundary fails without inserting partial hook");
     }
     static void Noop() { }
+    static void ObserverBoundaries(Harmony plugin, Type observer, MethodInfo receive)
+    {
+        var foreign = new Harmony("received-save-dirty.tests.observer-identity");
+        var observerMethod = observer.GetMethod("Prefix", F);
+        plugin.UnpatchSelf();
+        Check((bool)Invoke(feature, "CanMark"), "Marker stays active without the observer");
+        try
+        {
+            foreign.Patch(receive, prefix: new HarmonyMethod(observerMethod));
+            Check(!(bool)Invoke(feature, "CanMark"), "A matching prefix method under another owner suspends marking");
+        }
+        finally { foreign.UnpatchSelf(); }
+        plugin.Patch(receive, prefix: new HarmonyMethod(typeof(Checks), nameof(Noop)));
+        Check(!(bool)Invoke(feature, "CanMark"), "A different prefix under the plugin owner suspends marking");
+        plugin.UnpatchSelf();
+        plugin.CreateClassProcessor(observer).Patch();
+        Check((bool)Invoke(feature, "CanMark"), "A late production observer coexists with an installed marker");
+        plugin.Patch(receive, prefix: new HarmonyMethod(observerMethod));
+        Check(!(bool)Invoke(feature, "CanMark"), "Duplicate observer registration suspends marking");
+        plugin.UnpatchSelf();
+        plugin.CreateClassProcessor(observer).Patch();
+    }
     static IEnumerable<CodeInstruction> Passthrough(IEnumerable<CodeInstruction> instructions)=>instructions;
     static bool Fails(ZPackage packet){try{Call(manager,"RPC_ZDOData",rpc,packet);return false;}catch(TargetInvocationException e){return e.InnerException is EndOfStreamException;}}
     static bool SkipLog()=>false;

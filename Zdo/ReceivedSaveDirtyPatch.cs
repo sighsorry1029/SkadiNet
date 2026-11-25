@@ -15,6 +15,7 @@ namespace SkadiNet
         private const string Owner = Plugin.PluginGuid + ".received-save-dirty";
         private static readonly MethodInfo Rewrite = AccessTools.DeclaredMethod(typeof(ReceivedSaveDirtyPatch), nameof(Transpile));
         private static readonly MethodInfo Mark = AccessTools.DeclaredMethod(typeof(ReceivedSaveDirtyPatch), nameof(AfterDeserialize));
+        private static readonly MethodInfo StutterPrefix = AccessTools.DeclaredMethod(typeof(ClientStutterGuardZdoDataPatch), "Prefix", new[] { typeof(object[]) });
         private static Harmony _harmony;
         private static MethodInfo _receive, _deserialize, _getPrefab, _addIfPortal;
         private static PatchInfo _state;
@@ -22,8 +23,8 @@ namespace SkadiNet
         private static Action<object, object> _mark;
         private static bool _enabled, _installed, _rewritten;
 
-        // Relevant original-method contracts, shared by 1.0.21 Windows client and
-        // dedicated server. Fingerprints normalize tokens/offsets/MVID/version.
+        // Shared by the 1.0.21 and 1.0.30 Windows client and dedicated server.
+        // Fingerprints normalize tokens/offsets/MVID/version.
         private static readonly string[] Names = {
             "ZDOMan:RPC_ZDOData", "ZDOMan:SetDirtySector", "ZDOMan:SetDirtyPortals", "ZDOMan:SetDirtyChunks",
             "ZDOMan:get_DirtyChunks", "ZDOMan:set_DirtyPortalObjects", "ZDO:get_Persistent", "ZDO:GetPrefab",
@@ -51,7 +52,7 @@ namespace SkadiNet
             {
                 Resolve();
                 _state = PatchManager.ToPatchInfo(_receive);
-                if (!EmptyExceptOwn()) throw new InvalidOperationException("Receive handler already has another hook.");
+                if (!CompatibleHooks()) throw new InvalidOperationException("Receive handler has an unrecognized hook.");
                 _rewritten = false;
                 _harmony = new Harmony(Owner);
                 _harmony.Patch(_receive, transpiler: new HarmonyMethod(Rewrite) { priority = Priority.Last });
@@ -75,12 +76,17 @@ namespace SkadiNet
             _state = null; _ownPatch = null; _mark = null;
         }
 
-        private static bool EmptyExceptOwn() => _state != null && _state.prefixes.Length == 0 &&
+        // Our stutter observer returns immediately on a server. It only reads packet size
+        // on clients. A different method under the same owner still cancels the marker.
+        private static bool CompatiblePrefixes(Patch[] prefixes) => prefixes.Length == 0 ||
+            (prefixes.Length == 1 && prefixes[0].owner == Plugin.PluginGuid && prefixes[0].PatchMethod == StutterPrefix);
+
+        private static bool CompatibleHooks() => _state != null && CompatiblePrefixes(_state.prefixes) &&
             _state.postfixes.Length == 0 && _state.finalizers.Length == 0 && _state.ilmanipulators.Length == 0 &&
             (_ownPatch == null ? _state.transpilers.Length == 0 :
                 _state.transpilers.Length == 1 && ReferenceEquals(_state.transpilers[0], _ownPatch));
 
-        internal static bool CanMark() => _enabled && ModConfig.Enabled?.Value == true && EmptyExceptOwn();
+        internal static bool CanMark() => _enabled && ModConfig.Enabled?.Value == true && CompatibleHooks();
 
         private static void AfterDeserialize(object manager, object zdo)
         {

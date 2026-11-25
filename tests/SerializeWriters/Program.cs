@@ -88,7 +88,16 @@ internal static class Program
             var expected = fixtures.Select(z=>Capture(z)).ToArray();
             int[] samples={0,9,14,15,13}; string[] labels={"empty","one-int","one-string","all-seven","511-ints"};
 
-            Call(feature,"Install"); Check(Enabled(),"original metadata/helper body installs actual Serialize detour");
+            Call(feature,"Install");
+            if (typeof(ZDODataHelper).GetMethod("WriteData").GetParameters()[2].ParameterType.GetGenericTypeDefinition() == typeof(Action<,>))
+            {
+                Check(!Enabled() && !(Harmony.GetPatchInfo(typeof(ZDO).GetMethod("Serialize"))?.Owners.Contains("sighsorry.SkadiNet.serialize-writers") ?? false),
+                    "native two-argument writers have no mod detour");
+                for (int i = 0; i < fixtures.Count; i++) Equal(Capture(fixtures[i]), expected[i], "native writer bytes " + i);
+                TextConsole.WriteLine("PASS: " + checks + " native writer assertions.");
+                return 0;
+            }
+            Check(Enabled(),"original metadata/helper body installs actual Serialize detour");
             for(int i=0;i<fixtures.Count;i++) Equal(Capture(fixtures[i]),expected[i],"original byte equality fixture " + i);
             FaultsAndReentrancy(fixtures);
             ForeignHooks(fixtures.Last());

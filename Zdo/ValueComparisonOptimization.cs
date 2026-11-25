@@ -53,6 +53,11 @@ namespace SkadiNet
                                   AccessTools.TypeByName("BinarySearchDictionary`2");
                 if (dictionary == null || !dictionary.IsGenericTypeDefinition || dictionary.GetGenericArguments().Length != 2)
                     throw new InvalidOperationException("Dictionary type unavailable.");
+                if (!dictionary.GetMethods(AccessTools.allDeclared).Any(method => method.Name == "SetValue"))
+                {
+                    Plugin.Log?.LogInfo("Using game ZDO value comparisons; the legacy dictionary SetValue method is absent.");
+                    return;
+                }
                 _harmony = new Harmony(Owner);
                 for (int i = 0; i < Types.Length; i++)
                 {

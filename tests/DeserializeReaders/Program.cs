@@ -109,11 +109,13 @@ internal static class Program
         {
             Call(writer, "Install");
             Call(feature, "Install");
-            Check(Enabled() && (bool)Call(writer, "CanOptimize"), "reader and writer install in plugin order");
+            bool usesLegacyWriter = typeof(ZDODataHelper).GetMethod("WriteData").GetParameters()[2]
+                .ParameterType.GetGenericTypeDefinition() == typeof(Action<>);
+            Check(Enabled() && (bool)Call(writer, "CanOptimize") == usesLegacyWriter, "reader installs alongside the active writer");
 
             MethodInfo readFloat = typeof(ZDODataHelper).GetMethod("ReadData").MakeGenericMethod(typeof(float));
             foreign.Patch(readFloat, prefix: new HarmonyMethod(typeof(Program), nameof(HelperHook)));
-            Check(!Enabled() && (bool)Call(writer, "CanOptimize"), "late ReadData hook suspends only the reader");
+            Check(!Enabled() && (bool)Call(writer, "CanOptimize") == usesLegacyWriter, "late ReadData hook suspends only the reader");
             foreign.UnpatchSelf();
             Check(Enabled(), "removing the hook restores the reader");
 
@@ -185,14 +187,25 @@ internal static class Program
         var p=new ZPackage();p.Write(z.Persistent);p.Write(z.Distant);p.Write((int)z.Type);
         p.Write((int)Prefab.GetValue(z));p.Write((Vector3)Rotation.GetValue(z));p.Write(z.DataRevision);p.Write(z.OwnerRevision);
         ZDOExtraData.GetData(z.m_uid,out var f,out var v,out var q,out var i,out var l,out var s,out var b,out var c);
-        p.Write(f.Count);foreach(var pair in f){p.Write(pair.Key);p.Write(pair.Value);}
-        p.Write(v.Count);foreach(var pair in v){p.Write(pair.Key);p.Write(pair.Value);}
-        p.Write(q.Count);foreach(var pair in q){p.Write(pair.Key);p.Write(pair.Value);}
-        p.Write(i.Count);foreach(var pair in i){p.Write(pair.Key);p.Write(pair.Value);}
-        p.Write(l.Count);foreach(var pair in l){p.Write(pair.Key);p.Write(pair.Value);}
-        p.Write(s.Count);foreach(var pair in s){p.Write(pair.Key);p.Write(pair.Value);}
-        p.Write(b.Count);foreach(var pair in b){p.Write(pair.Key);p.Write(pair.Value);}
+        WriteGroup(f.Count, index => f[index], p.Write);
+        WriteGroup(v.Count, index => v[index], p.Write);
+        WriteGroup(q.Count, index => q[index], p.Write);
+        WriteGroup(i.Count, index => i[index], p.Write);
+        WriteGroup(l.Count, index => l[index], p.Write);
+        WriteGroup(s.Count, index => s[index], p.Write);
+        WriteGroup(b.Count, index => b[index], p.Write);
         p.Write(c!=null);if(c!=null){p.Write((byte)c.m_type);p.Write(c.m_target);}return p.GetArray();
+
+        void WriteGroup<T>(int count, Func<int, KeyValuePair<int,T>> item, Action<T> write)
+        {
+            p.Write(count);
+            for (int index = 0; index < count; index++)
+            {
+                var pair = item(index);
+                p.Write(pair.Key);
+                write(pair.Value);
+            }
+        }
     }
     private static void Same(Outcome a,Outcome b,string label)
     {

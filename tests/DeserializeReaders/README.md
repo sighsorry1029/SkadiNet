@@ -1,5 +1,7 @@
 # Original ZDO reader checks
 
+Build the fixture against the client originals for the game version being exercised. For 1.0.30 pass `-p:OriginalManaged="<1.0.30 client Managed directory>"` to the fixture build. The seven `ZDOExtraData.GetData` output containers changed type, so a 1.0.21 fixture binary cannot read the 1.0.30 state. The same source checks the output by count, index, key and value on both versions. Reader integration expects the legacy writer detour on 1.0.21 and the game's cached writers on 1.0.30.
+
 2026-11-10: **1,776 assertions passed per target**, untouched Valheim 1.0.21 client b26249040 and dedicated server b26266951, on the isolated x64 Unity Mono host. Both returned after normal runtime cleanup with `NativeHostExit=0`. No engine function stubs were needed for these Deserialize checks.
 
 Final merged and installed SkadiNet SHA-256:

@@ -82,7 +82,6 @@ internal static class Program
         var vectors = floats.Select(f => new Vector3(f, 2f, 3f)).Concat(new[] { new Vector3(1f, float.NaN, 3f) }).ToArray();
         var quaternions = floats.Select(f => new Quaternion(f, 2f, 3f, 4f)).Concat(new[] { new Quaternion(1f, 2f, 3f, float.NaN) }).ToArray();
         int[] ints = { 0, 1, -1, int.MinValue, int.MaxValue }; long[] longs = { 0L, 1L, -1L, long.MinValue, long.MaxValue };
-        string[][] baseline = { Matrix(floats), Matrix(vectors), Matrix(quaternions), Matrix(ints), Matrix(longs) };
         SetupZdoState();
         var engine = new Harmony("value-test.engine-fixtures");
         engine.Patch(AccessTools.PropertyGetter(typeof(Application), "persistentDataPath"), prefix: new HarmonyMethod(typeof(Program), nameof(FakePath)));
@@ -91,6 +90,15 @@ internal static class Program
         try
         {
             string[] zdoBaseline = ZdoOutcomes();
+            if (Target(typeof(int)) == null)
+            {
+                Call(feature, "Install");
+                Check(!Harmony.HasAnyPatches("sighsorry.SkadiNet.value-comparison"), "game-owned value comparisons have no mod detours");
+                Check(ZdoOutcomes().SequenceEqual(zdoBaseline), "native ZDO.Set revisions, dirty markers and wire bytes");
+                TextConsole.WriteLine("PASS: " + checks + " native comparison assertions.");
+                return 0;
+            }
+            string[][] baseline = { Matrix(floats), Matrix(vectors), Matrix(quaternions), Matrix(ints), Matrix(longs) };
             long[] originalBytes = MeasureAll("unpatched original");
             Call(feature, "Install");
             foreach (Type type in Types) Check(Enabled(type), "installed " + type);

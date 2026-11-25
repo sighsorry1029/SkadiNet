@@ -22,8 +22,24 @@ namespace SkadiNet
             Type package = ReflectionCache.ZPackageType;
             FieldInfo stream = AccessTools.Field(package, "m_stream");
             FieldInfo writer = AccessTools.Field(package, "m_writer");
-            if (TargetMethod() == null || stream?.FieldType != typeof(MemoryStream) || writer?.FieldType != typeof(BinaryWriter))
+            var target = TargetMethod();
+            var snapshot = package?.GetMethod("GetArray", BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly,
+                null, Type.EmptyTypes, null);
+            if (target == null || snapshot == null || stream?.FieldType != typeof(MemoryStream) || writer?.FieldType != typeof(BinaryWriter))
                 return false;
+            // Only replace the verified snapshot copy. Newer games flush then write directly
+            // from GetBuffer(), including their own exception and destination-mutation order.
+            try
+            {
+                if (CandidateCacheContract.Fingerprint(target) != "F340034D85967E07A53E810724687A467A4E48999BEA97896BFCF2BD943332B5" ||
+                    CandidateCacheContract.Fingerprint(snapshot) != "4FA2B3A68E4DA550EEC94C68091D9D36C1E189C2DBF40A708858DB4FC1E158DA")
+                    return false;
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log?.LogWarning("Skipped nested package write optimization: " + ex.Message);
+                return false;
+            }
             _stream = ReflectionDelegateFactory.BoxedFieldGetter(stream);
             _writer = ReflectionDelegateFactory.BoxedFieldGetter(writer);
             return _stream != null && _writer != null;

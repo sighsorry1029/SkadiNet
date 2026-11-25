@@ -231,7 +231,7 @@ internal static class Program
     private static void PackageWrites()
     {
         Type patch = ModType("PackageWritePatch"), package = game.GetType("ZPackage");
-        Check((bool)Call(patch, "Prepare"), "package write private accessors on original assembly");
+        bool prepared = (bool)Call(patch, "Prepare");
         MethodInfo write = package.GetMethod("Write", new[] { package });
         MethodInfo bytes = package.GetMethod("GetArray");
         MethodInfo position = package.GetMethod("SetPos");
@@ -247,12 +247,31 @@ internal static class Program
             position.Invoke(expected, new object[] { 2 });
             position.Invoke(actual, new object[] { 2 });
             write.Invoke(expected, new[] { source });
-            bool optimized = (bool)Call(patch, "TryWrite", actual, source);
+            bool optimized = prepared && (bool)Call(patch, "TryWrite", actual, source);
             if (!optimized) write.Invoke(actual, new[] { source });
             Check(((byte[])bytes.Invoke(expected, null)).SequenceEqual((byte[])bytes.Invoke(actual, null)), "package wire bytes length=" + length);
             Check((int)package.GetMethod("GetPos").Invoke(source, null) == length / 2, "package source position preserved");
-            if (length > 0) Check(optimized, "nonempty ordinary package optimized");
+            if (prepared && length > 0) Check(optimized, "nonempty snapshot-based package optimized");
         }
+        {
+            // The direct-buffer game implementation commits the length before GetBuffer
+            // rejects an unexposable source. The old snapshot copy accepts this source.
+            object source = Activator.CreateInstance(package), destination = Activator.CreateInstance(package);
+            var stream = new MemoryStream(new byte[] { 7, 8, 9 }, writable: true);
+            package.GetField("m_stream", All).SetValue(source, stream);
+            package.GetField("m_writer", All).SetValue(source, new BinaryWriter(stream));
+            Exception failure = null;
+            try { write.Invoke(destination, new[] { source }); }
+            catch (TargetInvocationException ex) { failure = ex.InnerException; }
+            if (prepared)
+                Check(failure == null && ((byte[])bytes.Invoke(destination, null)).SequenceEqual(new byte[] { 3, 0, 0, 0, 7, 8, 9 }),
+                    "fast path only replaces a snapshot-based game writer");
+            else
+                Check(failure is UnauthorizedAccessException &&
+                    ((byte[])bytes.Invoke(destination, null)).SequenceEqual(new byte[] { 3, 0, 0, 0 }),
+                    "native direct-buffer writer retains its partial write and exception");
+        }
+        if (!prepared) return;
         object self = Activator.CreateInstance(package, new object[] { new byte[] { 1, 2, 3 } });
         Check(!(bool)Call(patch, "TryWrite", self, self), "self-write keeps snapshot semantics");
         object custom = Activator.CreateInstance(package);

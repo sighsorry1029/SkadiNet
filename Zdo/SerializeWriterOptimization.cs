@@ -31,7 +31,7 @@ namespace SkadiNet
             if (_installed) return;
             try
             {
-                Resolve();
+                if (!Resolve()) return;
                 var original = PatchProcessor.GetOriginalInstructions(_serialize);
                 Validate(original);
                 ValidateHelpers();
@@ -63,13 +63,19 @@ namespace SkadiNet
         internal static bool CanOptimize() =>
             _installed && ModConfig.Enabled?.Value == true && _patchWatch.AllowsOptimization();
 
-        private static void Resolve()
+        private static bool Resolve()
         {
             Type package = ReflectionCache.ZPackageType, zdo = ReflectionCache.ZDOType;
             _serialize = AccessTools.DeclaredMethod(zdo, "Serialize", new[] { package });
             if (_serialize == null || _serialize.ReturnType != typeof(void) || _serialize.IsStatic)
                 throw new InvalidOperationException("Serialize signature changed.");
             var code = PatchProcessor.GetOriginalInstructions(_serialize);
+            if (!code.Any(instruction => instruction.opcode == OpCodes.Newobj &&
+                    instruction.operand is ConstructorInfo ctor && typeof(Delegate).IsAssignableFrom(ctor.DeclaringType)))
+            {
+                Plugin.Log?.LogInfo("Using the game ZDO writer; Serialize constructs no per-call delegates.");
+                return false;
+            }
             _closureConstructor = code.FirstOrDefault()?.operand as ConstructorInfo;
             Type closure = _closureConstructor?.DeclaringType;
             _packageField = closure?.GetField("pkg", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
@@ -96,6 +102,7 @@ namespace SkadiNet
             }
             _writes[ValueTypes.Length] = AccessTools.DeclaredMethod(package, "WriteNumItems", new[] { typeof(int) });
             if (_writes[ValueTypes.Length] == null) throw new InvalidOperationException("Count writer unavailable.");
+            return true;
         }
 
         private static class Writer<T> { internal static Action<object, List<KeyValuePair<int, T>>> Value; }

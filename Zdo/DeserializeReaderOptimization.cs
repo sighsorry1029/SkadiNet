@@ -34,7 +34,8 @@ namespace SkadiNet
                 Resolve();
                 Validate(PatchProcessor.GetOriginalInstructions(_deserialize));
                 ValidateHelper();
-                _patchWatch = new SerializationPatchWatch(_deserialize, _readDefinition, _originalHelpers);
+                _patchWatch = new SerializationPatchWatch(_deserialize, _readDefinition, _originalHelpers,
+                    allowTargetPrefixPostfix: true);
                 _harmony = new Harmony(Owner);
                 _harmony.Patch(_deserialize, transpiler: new HarmonyMethod(Rewrite) { priority = Priority.Last });
                 if (!_rewritten) throw new InvalidOperationException("Deserialize rewrite did not install.");
@@ -143,8 +144,7 @@ namespace SkadiNet
                 // A later target patch must see a single original body. Otherwise a
                 // first-match foreign transpiler could change only the inactive copy.
                 PatchInfo current = PatchManager.GetPatchInfo(_deserialize);
-                if (current != null && (current.prefixes.Length != 0 || current.postfixes.Length != 0 ||
-                    current.finalizers.Length != 0 || current.ilmanipulators.Length != 0 ||
+                if (current != null && (_patchWatch == null || !_patchWatch.AllowsTargetWrappers(current) ||
                     current.transpilers.Any(p => p.owner != Owner || p.PatchMethod != Rewrite))) return original;
                 HashSet<int> removed = Validate(original);
                 if (generator == null) throw new InvalidOperationException("No IL generator.");

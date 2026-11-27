@@ -14,6 +14,7 @@ namespace SkadiNet
         private readonly MethodInfo _helperDefinition;
         private readonly Dictionary<MethodBase, PatchInfo> _registry;
         private readonly PatchInfo _target;
+        private readonly bool _allowTargetPrefixPostfix;
         private readonly PatchInfo[] _dependencies;
         private PatchInfo[] _closedHelpers;
         private int _registryCount;
@@ -21,14 +22,15 @@ namespace SkadiNet
         private bool _refreshFailed;
 
         internal SerializationPatchWatch(MethodInfo target, MethodInfo helperDefinition,
-            MethodInfo[] closedHelpers, params MethodBase[] otherDependencies)
+            MethodInfo[] closedHelpers, MethodBase[] otherDependencies = null, bool allowTargetPrefixPostfix = false)
         {
             _helperDefinition = helperDefinition;
+            _allowTargetPrefixPostfix = allowTargetPrefixPostfix;
             FieldInfo registry = AccessTools.DeclaredField(typeof(PatchManager), "PatchInfos");
             if (registry == null || !registry.IsStatic || registry.FieldType != typeof(Dictionary<MethodBase, PatchInfo>))
                 throw new InvalidOperationException("Harmony patch-record registry unavailable.");
 
-            var dependencies = new List<MethodBase>(otherDependencies)
+            var dependencies = new List<MethodBase>(otherDependencies ?? Array.Empty<MethodBase>())
             {
                 helperDefinition,
                 RegistryMethod("ToPatchInfo", "32D9B3EC206625D852211C32ADFB5FCEFCA4B984E981D11AD0A71E788BD18D73"),
@@ -40,9 +42,16 @@ namespace SkadiNet
             _target = PatchManager.ToPatchInfo(target);
             _dependencies = dependencies.Select(PatchManager.ToPatchInfo).ToArray();
             RefreshClosedHelpers();
-            if (!Empty(_target) || _dependencies.Any(s => !Empty(s)) || _closedHelpers.Any(s => !Empty(s)))
+            if (_target.transpilers.Length != 0 || !AllowsTargetWrappers(_target) ||
+                _dependencies.Any(s => !Empty(s)) || _closedHelpers.Any(s => !Empty(s)))
                 throw new InvalidOperationException("Related serialization hooks are already installed.");
         }
+
+        // Harmony executes target pre/post hooks outside either reader body. ReadData
+        // helpers are bypassed by the typed loop, so their hooks must still see the original.
+        internal bool AllowsTargetWrappers(PatchInfo target) => target.finalizers.Length == 0 &&
+            target.ilmanipulators.Length == 0 &&
+            (_allowTargetPrefixPostfix || (target.prefixes.Length == 0 && target.postfixes.Length == 0));
 
         private static MethodInfo RegistryMethod(string name, string fingerprint)
         {
@@ -66,7 +75,7 @@ namespace SkadiNet
                 catch { _refreshFailed = true; return false; }
             }
 
-            if (HasWrappingHooks(_target) || _target.transpilers.Length != 1 ||
+            if (!AllowsTargetWrappers(_target) || _target.transpilers.Length != 1 ||
                 !ReferenceEquals(_target.transpilers[0], _ownTranspiler)) return false;
             foreach (PatchInfo dependency in _dependencies) if (!Empty(dependency)) return false;
             foreach (PatchInfo helper in _closedHelpers) if (!Empty(helper)) return false;

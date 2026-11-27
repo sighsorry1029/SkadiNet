@@ -5,6 +5,7 @@
     <BepCore>C:/Program Files (x86)/Steam/steamapps/common/Valheim/BepInEx/core</BepCore>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../ReceivedSaveDirty/IdentityRotation.cs" Link="IdentityRotation.cs" />
     <Reference Include="assembly_valheim"><HintPath>$(OriginalManaged)/assembly_valheim.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="assembly_utils"><HintPath>$(OriginalManaged)/assembly_utils.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(OriginalManaged)/UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>

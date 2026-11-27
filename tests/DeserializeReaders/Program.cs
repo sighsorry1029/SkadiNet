@@ -33,7 +33,10 @@ internal static class Program
             Assembly.LoadFrom(Path.Combine(core,"BepInEx.dll")); Assembly.LoadFrom(Path.Combine(core,"0Harmony.dll"));
             Assembly.LoadFrom(Path.Combine(managed,"UnityEngine.CoreModule.dll")); Assembly.LoadFrom(Path.Combine(managed,"assembly_utils.dll"));
             Assembly.LoadFrom(Path.Combine(managed,"assembly_valheim.dll")); mod=Assembly.LoadFrom(Path.GetFullPath(args[0]));
-            return Run(args.Length>3);
+            IdentityRotation.Register();
+            int result = Run(args.Length>3);
+            IdentityRotation.Verify();
+            return result;
         }
         catch(Exception ex) { TextConsole.Error.WriteLine(ex); return 1; }
     }
@@ -78,6 +81,7 @@ internal static class Program
             }
             FaultsAndReentrancy(all);
             ForeignHooks(all);
+            OuterHooks(all);
             Contracts();
             Measure(Payload(0),"empty",false); Measure(Payload(1),"connection-only",true);
             Measure(Payload(0x10),"one-int",true); Measure(Payload(0xfe),"all-seven",true); Measure(Payload(0x10,511),"511-ints",true);
@@ -95,7 +99,7 @@ internal static class Program
             Call(feature,"Install");Check(Enabled(),"explicit clean reinstall succeeds");Call(feature,"Shutdown");
             CheckIndependentReaderAndWriter();
             TextConsole.WriteLine("PASS: "+checks+" assertions; original MVID="+typeof(ZDO).Module.ModuleVersionId);
-            TextConsole.WriteLine("Untouched original DLL/Harmony Deserialize execution. No engine stubs; no Unity world/live networking.");
+            TextConsole.WriteLine("Untouched original DLL/Harmony Deserialize execution. Identity rotation supplied by fixture; no Unity world/live networking.");
             return 0;
         }
         finally{Call(feature,"Shutdown");}
@@ -236,6 +240,47 @@ internal static class Program
         }
         SetMaster(false);Outcome missing=Capture(null,true);SetMaster(true);Same(Capture(null,true),missing,"null package");
     }
+    private static bool skipBody;
+    private static byte[] replacement;
+    private static int beforeCount, afterCount;
+    private static bool ReplaceOrSkip(ref ZPackage __0, out int __state)
+    {
+        __state = ++beforeCount;
+        __0 = new ZPackage(replacement);
+        return !skipBody;
+    }
+    private static void ObserveState(int __state)
+    {
+        if (__state != beforeCount) throw new InvalidOperationException("Lost outer Harmony state");
+        afterCount++;
+    }
+    private static Exception KeepException(Exception __exception) => __exception;
+
+    private static void OuterHooks(byte[] all)
+    {
+        var h = new Harmony("reader-test.unrelated-mod");
+        MethodInfo target = typeof(ZDO).GetMethod("Deserialize");
+        replacement = Payload(0x10);
+        try
+        {
+            h.Patch(target, prefix: new HarmonyMethod(typeof(Program), nameof(ReplaceOrSkip)),
+                postfix: new HarmonyMethod(typeof(Program), nameof(ObserveState)));
+            Check(Enabled(), "unrecognized owner may wrap the verified reader");
+            foreach (bool skip in new[]{false, true})
+            {
+                skipBody = skip;
+                beforeCount = afterCount = 0;
+                Outcome reference = Baseline(all);
+                Same(Capture(all), reference, "wrapper preserves replaced input and skip decision " + skip);
+                Check(beforeCount == 2 && afterCount == 2, "outer prefix and stateful postfix run once per invocation");
+            }
+            h.Patch(target, finalizer: new HarmonyMethod(typeof(Program), nameof(KeepException)));
+            Check(!Enabled(), "exception-inspecting target finalizer selects original reader");
+        }
+        finally { h.UnpatchSelf(); }
+        Check(Enabled(), "removing outer hooks restores typed reader");
+    }
+
     private static void ForeignHooks(byte[] all)
     {
         var h=new Harmony("reader-test.foreign");Outcome before=Capture(all);

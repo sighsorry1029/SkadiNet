@@ -12,7 +12,7 @@ No new setting is added. The optimization follows the existing `General.Enabled`
 - Require all seven reader/setter constructions to match, with no branch into removed instructions or unsupported exception region. A mismatch leaves the entire supplied body unchanged.
 - Validate the replaced ReadData helper's normalized method IL. Whole DLL hash, MVID and version are not execution gates.
 - Retain the original body for master OFF and relevant foreign helper hooks. Watch both the generic definition and existing/new closed generic patch records, including reference-type instantiations that Mono can share.
-- A later patch to Deserialize rebuilds a single original body for the foreign patch, so a first-match transpiler cannot edit only an inactive duplicate.
+- Outer Harmony prefixes and postfixes on Deserialize execute around either body, including their own skip decisions and state. No external mod names or versions are required. A target finalizer, IL manipulator or foreign transpiler selects a single original body; this preserves exception inspection and avoids a first-match transpiler editing only an inactive duplicate. The writer and the generic helper watch keep their original strict policy.
 - Continue calling package readers, Reserve and Add directly; their hooks remain effective. Installation failure removes only this feature's Harmony owner and leaves normal receiving active.
 
 The compatibility registry uses the same narrowly validated HarmonyX retained-record contract as the existing writer optimization. Dictionary count changes trigger rescans; steady-state calls inspect retained patch arrays without allocating or logging. Cache contents contain only type/method metadata and delegates, never world objects or received values.

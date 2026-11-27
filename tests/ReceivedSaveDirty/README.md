@@ -13,6 +13,8 @@ The test loads the final merged `SkadiNet.dll`, installs `ClientStutterGuardZdoD
 
 ## Run
 
+Append `--mods <CraftFrom.dll> <PortalRules.dll> <CreatureManager.dll>` after the three normal managed arguments to run the optional integration checks with release DLLs. The fixture installs the real receive and Deserialize hooks, supplies a test peer, and checks sender scope, exception cleanup, save admission, CraftFrom's payload digest and revisions, and CreatureManager's observed health change with either reader body. No external DLLs are required to build the harness or the product.
+
 From `C:/Users/blizz/RiderProjects/SkadiNet`, with the product Debug DLL already built:
 
 ```powershell

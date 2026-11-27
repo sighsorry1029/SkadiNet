@@ -19,18 +19,6 @@ internal static class Program
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate float Clock();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int Offset();
     static readonly Clock FakeClock=()=>1f; static readonly Offset FakeOffset=()=>0;
-    [StructLayout(LayoutKind.Sequential)] struct Rotation { public float X, Y, Z, W; }
-    [StructLayout(LayoutKind.Sequential)] struct Angles { public float X, Y, Z; }
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void Euler(ref Rotation rotation, out Angles angles);
-    static readonly Euler IdentityEuler = ToIdentityEuler;
-    static bool unsupportedRotation;
-
-    static void ToIdentityEuler(ref Rotation rotation, out Angles angles)
-    {
-        if (rotation.X != 0f || rotation.Y != 0f || rotation.Z != 0f || rotation.W != 1f)
-            unsupportedRotation = true;
-        angles = default;
-    }
     static int Main(string[] args)
     {
         if(args.Length<3)return 2;
@@ -38,11 +26,11 @@ internal static class Program
         mono_add_internal_call("UnityEngine.Time::get_time",Marshal.GetFunctionPointerForDelegate(FakeClock));
         mono_add_internal_call("UnityEngine.Object::GetOffsetOfInstanceIDInCPlusPlusObject",Marshal.GetFunctionPointerForDelegate(FakeOffset));
         // Valheim 1.0.30 initializes ZDO's shared identity rotation through this Unity call.
-        mono_add_internal_call("UnityEngine.Quaternion::Internal_ToEulerRad_Injected",Marshal.GetFunctionPointerForDelegate(IdentityEuler));
+        IdentityRotation.Register();
         try
         {
             int result=(int)typeof(Program).Assembly.GetType("Checks").GetMethod("Run",BindingFlags.NonPublic|BindingFlags.Static).Invoke(null,new object[]{args});
-            if (unsupportedRotation) throw new InvalidOperationException("Test fixture received a nonidentity quaternion.");
+            IdentityRotation.Verify();
             return result;
         }
         catch(Exception ex){TextConsole.Error.WriteLine(ex);return 1;}
@@ -115,7 +103,7 @@ internal static partial class Checks
             MovementAndTombstones();
             HookBoundaries();
             ObserverBoundaries(plugin, observer, receive);
-            if (args.Length > 3) ReviewedReceiveMods(receive, args[4], args[5]);
+            if (args.Length > 3) ReviewedReceiveMods(receive, args[4], args[5], args.Length > 6 ? args[6] : null);
             Check((bool)Invoke(reader,"CanOptimize"),"Reader optimization remains active after all receive cases");
             SetMaster(false);Setup();Receive(ordinary,2,20);
             Check(dirty[0].Count==0 && !portalDirty[0],"Master OFF preserves original receive marking");
@@ -304,10 +292,10 @@ internal static partial class Checks
         Set(z,"m_prefab",prefab);Set(z,"m_position",new Vector3(0,0,0));z.SetOwnerInternal(777);ZDOExtraData.Set(z.m_uid,99,10);return z;
     }
     static void Receive(ZDO z,uint revision,int value,bool persistent=true)=>Call(manager,"RPC_ZDOData",rpc,Packet(Record(z,revision,value,persistent)));
-    static ZPackage Record(ZDO z,uint revision,int value,bool persistent=true,bool truncated=false,Vector3? position=null,ushort ownerRevision=1,long owner=777)
+    static ZPackage Record(ZDO z,uint revision,int value,bool persistent=true,bool truncated=false,Vector3? position=null,ushort ownerRevision=1,long owner=777,ZPackage payload=null)
     {
         var body=new ZPackage();body.Write((ushort)(persistent?0x110:0x10));body.Write(z.GetPrefab());body.WriteNumItems(1);body.Write(99);if(!truncated)body.Write(value);
-        var p=new ZPackage();p.Write(z.m_uid);p.Write(ownerRevision);p.Write(revision);p.Write(owner);p.Write(position??z.GetPosition());p.Write(body);return p;
+        var p=new ZPackage();p.Write(z.m_uid);p.Write(ownerRevision);p.Write(revision);p.Write(owner);p.Write(position??z.GetPosition());p.Write(payload??body);return p;
     }
     static ZPackage Packet(params ZPackage[] records)
     {

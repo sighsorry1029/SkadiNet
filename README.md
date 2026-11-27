@@ -1,48 +1,39 @@
 # SkadiNet
 
-![SkadiNet](https://github.com/sighsorry1029/SkadiNet/blob/main/Images/SkadiNet.png?raw=true)
+SkadiNet spreads world updates across players on a Valheim server. It cuts traffic from small, repeated movements and idle creatures. On Steam connections, it also increases the send buffer and compresses packets when both ends support it.
 
-Network optimizations for Valheim multiplayer.
+![SkadiNet network and client settings in Configuration Manager](https://github.com/sighsorry1029/SkadiNet/blob/main/Images/SkadiNet.png?raw=true)
 
-## Features
+*Network settings in SkadiNet 1.0.0.*
 
-- **World updates:** Spreads send work across players, with queue limits and a send-time budget.
-- **Network traffic:** Reduces tiny movement updates and redundant updates from idle creatures, with negotiated packet compression.
-- **Processing overhead:** Reduces allocations while reading, writing and comparing world data, RPC call costs and repeated world-update lookups.
-- **Save reliability:** Marks accepted persistent world-object updates for the server's next save.
-- **Steam transport:** Increases send-rate and buffer headroom for busy servers and initial synchronization.
-- **Object ownership:** Adjusts ownership based on player proximity and connection quality, and recovers objects left without an owner.
-- **Client stutter:** Defers forced resource cleanup during loading, teleporting, combat and ship travel.
-- **Dungeon filtering:** Optionally separates surface and dungeon objects to reduce unnecessary sending and loading.
+## Getting started
+
+Install the same version of SkadiNet on the host or dedicated server and on every player's client. The defaults take effect on startup. SkadiNet uses player distance and connection quality to choose who simulates each world object it manages. When a player updates a building piece or portal, the server marks the accepted change for its next save.
 
 ## Settings
 
-Start with the defaults. Sliders range from **0 to 100**; **0 turns off that feature**. Higher values increase its intensity, with the trade-offs described below.
+After the first launch, open `BepInEx/config/sighsorry.SkadiNet.cfg` to see all options. The host or server sets the multiplayer options.
 
-### General
+These server sliders range from 0 to 100. Set a slider to 0 to turn off that feature.
 
-| Option | Default | What it does |
-|---|---|---|
-| `Enabled` | `true` | Master switch for SkadiNet's optimizations. |
-| `SchedulerThroughput` | `35` | Adjusts update frequency, players served per batch, queue limits and the send-time budget together. Higher values allow more send work and queued data; lower values reduce the work per batch but may delay updates. |
-| `PayloadReducerStrength` | `30` | Filters small repeated position and rotation changes. Higher values save more traffic, but small movements may look less smooth. |
-| `CompressionAggression` | `50` | Compresses packets when both ends support it. Higher values also consider smaller packets and smaller savings, which can increase CPU work. |
-| `OwnershipIntensity` | `45` | Chooses which player simulates world objects using distance and connection quality. Higher values check more often and over a wider area, using more CPU. |
-| `ClientStutterGuardStrength` | `50` | Delays forced memory cleanup during loading, teleporting, combat and ship travel. Higher values defer cleanup longer and retain unused memory longer. Client-local. |
-| `DungeonLayerFiltering` | `false` | Separates surface and dungeon objects to reduce unnecessary sending and loading. Leave off unless your server benefits from dungeon separation. |
-| `DungeonLayerAlwaysSendPrefabs` | Empty | Comma-separated prefab names for custom dungeon entrance floors or essential pieces. Leave empty unless the dungeon filter causes entrance-loading problems; use prefab names, not dungeon names. |
+| Setting (default) | Raise it | Lower it |
+| --- | --- | --- |
+| `SchedulerThroughput` (35) | The server sends updates more often and can reach more players at once. This can help when several players are building and new pieces take a while to appear. It uses more server time. | The server spends less time sending updates, leaving more time to run the world. On a busy server, players may see each other's changes later. |
+| `PayloadReducerStrength` (30) | Skips more small position and rotation changes to save bandwidth. Fine movement may look choppy to other players. | Sends finer movement updates for smoother motion, at the cost of more traffic. |
+| `CompressionAggression` (50) | Tries compression on smaller packets and accepts smaller savings. This can save bandwidth at the cost of more CPU time. | Tries fewer packets and requires a larger size reduction. This saves CPU time but can use more bandwidth. |
+| `OwnershipIntensity` (45) | Checks more often and over a wider area for a player with a stable connection to simulate an object. This takes more server CPU time. | Shorter, less frequent scans reduce server work. A better owner may take longer to find. |
 
-General settings follow the server's values, except `ClientStutterGuardStrength`, which each player controls locally. The scheduler's time budget is **4 ms per batch at 35** and **8 ms at 100**; one complete send can exceed it.
+**Dungeons.** `DungeonLayerFiltering` is off by default. Enable it to limit routine updates to the player's current layer, either the surface or a dungeon.
 
-Built-in package, RPC, serialization, value-comparison and idle-creature optimizations, along with the received-update save fix, have no individual options. They follow `Enabled` and remain active when a feature slider is set to 0.
+### Client stutter
 
-### Experimental
+`ClientStutterGuardStrength` defaults to `50`. Each player sets it on their own PC. Cleaning up unused memory can briefly pause the game, sometimes just as you step through a portal or enter a fight.
 
-These options are local to the **server or host**, default to **OFF**, and require `SchedulerThroughput` above 0. Clients do not need to enable them.
+- **Raise it** to let cleanup wait longer during loading, teleporting, combat or sailing. This can mean fewer pauses at those moments, but the game may use more RAM while it waits.
+- **Lower it** if your PC is short on RAM. The game can free memory sooner, but you may notice a pause during play. At `0`, Valheim handles cleanup as usual.
 
-| Option | Default | What it does |
-|---|---|---|
-| `SchedulerDiagnostics` | `false` | Logs player send waits, queued data, processing costs and reasons for delayed updates every 60 seconds. Useful for investigating a busy server; it does not enable automatic adjustment. |
-| `AdaptiveSendWindow` | `false` | Uses available Steam connection measurements to reduce or restore each player's queue limit within the slider's cap. Falls back to the fixed limit when measurements are unavailable; does not change the time budget. |
+## Compatibility
 
-[GitHub](https://github.com/sighsorry1029/SkadiNet)
+If another mod changes how Valheim reads, sends or saves world objects, SkadiNet can skip the affected optimization and leave the existing game and mod behavior in place. The BepInEx log names the feature it skipped.
+
+[How SkadiNet handles world-object saves](https://github.com/sighsorry1029/SkadiNet/blob/main/docs/received-save-dirty.md)

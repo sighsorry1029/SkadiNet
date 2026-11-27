@@ -25,6 +25,7 @@ internal static partial class Checks
         var craft = new Harmony("sighsorry.CraftFrom");
         var portalRules = new Harmony("sighsorry.PortalRules");
         var observe = new Harmony("received-save-dirty.tests.context");
+        var other = new Harmony("unrelated-author.depth-probe");
         var begin = new HarmonyMethod(chest.GetMethod("BeginReplication", F));
         var end = new HarmonyMethod(chest.GetMethod("EndReplication", F));
         // Unity's null comparison treats unbacked components as destroyed. Supply storage
@@ -34,10 +35,19 @@ internal static partial class Checks
         FieldInfo cachedPtr = typeof(UnityEngine.Object).GetField("m_CachedPtr", F);
         try
         {
+            other.Patch(receive, prefix: begin, finalizer: end);
+            Check((bool)Invoke(feature, "CanMark"), "A reviewed depth scope is accepted under an unrelated owner");
+            other.Patch(chest.GetMethod("EndReplication", F), prefix: new HarmonyMethod(typeof(Checks), nameof(Noop)));
+            Check(!(bool)Invoke(feature, "CanMark"), "A detour of the depth cleanup itself suspends marking");
+            other.UnpatchSelf();
             craft.Patch(receive, prefix: begin);
             Check(!(bool)Invoke(feature, "CanMark"), "CraftFrom prefix alone suspends marking");
             craft.Patch(receive, finalizer: end);
             Check((bool)Invoke(feature, "CanMark"), "Completing the real CraftFrom pair resumes marking");
+            craft.Unpatch(receive, chest.GetMethod("EndReplication", F));
+            other.Patch(receive, finalizer: end);
+            Check(!(bool)Invoke(feature, "CanMark"), "Counter halves from different owners cannot form a complete scope");
+            other.UnpatchSelf();
             craft.UnpatchSelf();
             portalRules.CreateClassProcessor(transport).Patch();
             Check((bool)Invoke(feature, "CanMark"), "PortalRules alone coexists with the installed marker");
@@ -70,6 +80,7 @@ internal static partial class Checks
             cachedPtr.SetValue(ZNet.instance, IntPtr.Zero);
             System.Runtime.InteropServices.Marshal.FreeHGlobal(identity);
             portalContext.SetValue(null, null);
+            other.UnpatchSelf();
             observe.UnpatchSelf();
             craft.UnpatchSelf();
             portalRules.UnpatchSelf();

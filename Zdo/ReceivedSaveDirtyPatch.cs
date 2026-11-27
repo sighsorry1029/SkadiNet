@@ -78,7 +78,7 @@ namespace SkadiNet
             _state = null; _ownPatch = null; _mark = null; _wrappers = null;
         }
 
-        private static bool ReviewReceiveHooks(Patch[] prefixes, Patch[] postfixes, Patch[] finalizers)
+        private static bool ReviewReceiveHooks(Patch[] prefixes, Patch[] postfixes, Patch[] finalizers, List<MethodBase> inspected)
         {
             if (postfixes.Length != 0) return false;
             foreach (string owner in prefixes.Concat(finalizers).Select(p => p.owner).Distinct())
@@ -92,24 +92,18 @@ namespace SkadiNet
                 }
                 Type type = prefix?.PatchMethod.DeclaringType;
                 if (type == null || type != finalizer?.PatchMethod.DeclaringType) return false;
-                if (owner == "sighsorry.CraftFrom")
-                {
-                    if (!ReviewedZdoHooks.Matches(prefix, "BeginReplication", "8EA9957C7F6867E3E4B774267E62DC9AEDAD8B8C33132120CBE02A8FFEBE99ED", "__state") ||
-                        !ReviewedZdoHooks.Matches(finalizer, "EndReplication", "8003211729FC3B4D77489461429ACAB9017ED2ED3E328ED89F37EE4D64A23903", "__exception", "__state") ||
-                        !ReviewedZdoHooks.ThreadLocal(type, "receivingData"))
-                        return false;
-                }
-                else if (owner == "sighsorry.PortalRules")
+                if (ReviewedZdoHooks.IsReceiveDepthScope(prefix, finalizer)) continue;
+                if (owner == "sighsorry.PortalRules")
                 {
                     Type catalog = type.Assembly.GetType("PortalRules.PublicPortalCatalog");
                     Type rpc = prefix.PatchMethod.GetParameters()[0].ParameterType;
                     if (!ReviewedZdoHooks.Matches(prefix, "Prefix", "FB539A78F8B1AB2EF4EDBD47836E9BB077B06EC153CE1D20FAB877CF829F3F58", "rpc", "__state") ||
                         !ReviewedZdoHooks.Matches(finalizer, "Finalizer", "589756E5B48C5D50872E173E8FA1C7BD0151DBFB479B8649790256751AC83ED0", "__exception", "__state") ||
                         !ReviewedZdoHooks.ThreadLocal(catalog, "_activePortalSync") ||
-                        !ReviewedZdoHooks.Helper(catalog, "BeginPortalSync", "5E48154358F200BD42FD763338C04AE2C7393261B63160C80AA25B9361C4B368", rpc) ||
-                        !ReviewedZdoHooks.Helper(type.Assembly.GetType("PortalRules.PublicPortalData"), "FindPeer", "BC5204816ADE92CB1CD3F4DCC87188099F74B9E5C51F4A5AF37B325F3EA4CA70", _receive.DeclaringType.Assembly.GetType("ZNet"), rpc) ||
-                        !ReviewedZdoHooks.Helper(catalog, "RestorePortalSync", "12BEA420608FB755C82AA07310CD0C9352BF95964918F6B61436F0951AF443B0", finalizer.PatchMethod.GetParameters()[1].ParameterType) ||
-                        !ReviewedZdoHooks.Helper(catalog, "RefreshAndBroadcast", "8479F22BD6B49767F34A58FF36116B81C6FF039823A80CD3A835992BFF9C3C65"))
+                        !ReviewedZdoHooks.Helper(inspected, catalog, "BeginPortalSync", "5E48154358F200BD42FD763338C04AE2C7393261B63160C80AA25B9361C4B368", rpc) ||
+                        !ReviewedZdoHooks.Helper(inspected, type.Assembly.GetType("PortalRules.PublicPortalData"), "FindPeer", "BC5204816ADE92CB1CD3F4DCC87188099F74B9E5C51F4A5AF37B325F3EA4CA70", _receive.DeclaringType.Assembly.GetType("ZNet"), rpc) ||
+                        !ReviewedZdoHooks.Helper(inspected, catalog, "RestorePortalSync", "12BEA420608FB755C82AA07310CD0C9352BF95964918F6B61436F0951AF443B0", finalizer.PatchMethod.GetParameters()[1].ParameterType) ||
+                        !ReviewedZdoHooks.Helper(inspected, catalog, "RefreshAndBroadcast", "8479F22BD6B49767F34A58FF36116B81C6FF039823A80CD3A835992BFF9C3C65"))
                         return false;
                 }
                 else return false;

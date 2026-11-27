@@ -20,6 +20,7 @@ namespace SkadiNet
         private static MethodInfo _receive, _deserialize, _getPrefab, _addIfPortal;
         private static PatchInfo _state;
         private static Patch _ownPatch;
+        private static ReviewedZdoHooks _wrappers;
         private static Action<object, object> _mark;
         private static bool _enabled, _installed, _rewritten;
 
@@ -52,6 +53,7 @@ namespace SkadiNet
             {
                 Resolve();
                 _state = PatchManager.ToPatchInfo(_receive);
+                _wrappers = new ReviewedZdoHooks(ReviewReceiveHooks);
                 if (!CompatibleHooks()) throw new InvalidOperationException("Receive handler has an unrecognized hook.");
                 _rewritten = false;
                 _harmony = new Harmony(Owner);
@@ -73,16 +75,49 @@ namespace SkadiNet
             _enabled = false; _installed = false;
             try { _harmony?.UnpatchSelf(); _harmony = null; }
             catch (Exception ex) { Plugin.Log?.LogWarning("Received ZDO save marking is inactive; cleanup failed: " + ex.Message); }
-            _state = null; _ownPatch = null; _mark = null;
+            _state = null; _ownPatch = null; _mark = null; _wrappers = null;
         }
 
-        // Our stutter observer returns immediately on a server. It only reads packet size
-        // on clients. A different method under the same owner still cancels the marker.
-        private static bool CompatiblePrefixes(Patch[] prefixes) => prefixes.Length == 0 ||
-            (prefixes.Length == 1 && prefixes[0].owner == Plugin.PluginGuid && prefixes[0].PatchMethod == StutterPrefix);
+        private static bool ReviewReceiveHooks(Patch[] prefixes, Patch[] postfixes, Patch[] finalizers)
+        {
+            if (postfixes.Length != 0) return false;
+            foreach (string owner in prefixes.Concat(finalizers).Select(p => p.owner).Distinct())
+            {
+                Patch prefix = prefixes.SingleOrDefault(p => p.owner == owner);
+                Patch finalizer = finalizers.SingleOrDefault(p => p.owner == owner);
+                if (owner == Plugin.PluginGuid)
+                {
+                    if (prefix?.PatchMethod != StutterPrefix || finalizer != null) return false;
+                    continue;
+                }
+                Type type = prefix?.PatchMethod.DeclaringType;
+                if (type == null || type != finalizer?.PatchMethod.DeclaringType) return false;
+                if (owner == "sighsorry.CraftFrom")
+                {
+                    if (!ReviewedZdoHooks.Matches(prefix, "BeginReplication", "8EA9957C7F6867E3E4B774267E62DC9AEDAD8B8C33132120CBE02A8FFEBE99ED", "__state") ||
+                        !ReviewedZdoHooks.Matches(finalizer, "EndReplication", "8003211729FC3B4D77489461429ACAB9017ED2ED3E328ED89F37EE4D64A23903", "__exception", "__state") ||
+                        !ReviewedZdoHooks.ThreadLocal(type, "receivingData"))
+                        return false;
+                }
+                else if (owner == "sighsorry.PortalRules")
+                {
+                    Type catalog = type.Assembly.GetType("PortalRules.PublicPortalCatalog");
+                    Type rpc = prefix.PatchMethod.GetParameters()[0].ParameterType;
+                    if (!ReviewedZdoHooks.Matches(prefix, "Prefix", "FB539A78F8B1AB2EF4EDBD47836E9BB077B06EC153CE1D20FAB877CF829F3F58", "rpc", "__state") ||
+                        !ReviewedZdoHooks.Matches(finalizer, "Finalizer", "589756E5B48C5D50872E173E8FA1C7BD0151DBFB479B8649790256751AC83ED0", "__exception", "__state") ||
+                        !ReviewedZdoHooks.ThreadLocal(catalog, "_activePortalSync") ||
+                        !ReviewedZdoHooks.Helper(catalog, "BeginPortalSync", "5E48154358F200BD42FD763338C04AE2C7393261B63160C80AA25B9361C4B368", rpc) ||
+                        !ReviewedZdoHooks.Helper(type.Assembly.GetType("PortalRules.PublicPortalData"), "FindPeer", "BC5204816ADE92CB1CD3F4DCC87188099F74B9E5C51F4A5AF37B325F3EA4CA70", _receive.DeclaringType.Assembly.GetType("ZNet"), rpc) ||
+                        !ReviewedZdoHooks.Helper(catalog, "RestorePortalSync", "12BEA420608FB755C82AA07310CD0C9352BF95964918F6B61436F0951AF443B0", finalizer.PatchMethod.GetParameters()[1].ParameterType) ||
+                        !ReviewedZdoHooks.Helper(catalog, "RefreshAndBroadcast", "8479F22BD6B49767F34A58FF36116B81C6FF039823A80CD3A835992BFF9C3C65"))
+                        return false;
+                }
+                else return false;
+            }
+            return true;
+        }
 
-        private static bool CompatibleHooks() => _state != null && CompatiblePrefixes(_state.prefixes) &&
-            _state.postfixes.Length == 0 && _state.finalizers.Length == 0 && _state.ilmanipulators.Length == 0 &&
+        private static bool CompatibleHooks() => _state != null && _wrappers.Allows(_state) &&
             (_ownPatch == null ? _state.transpilers.Length == 0 :
                 _state.transpilers.Length == 1 && ReferenceEquals(_state.transpilers[0], _ownPatch));
 

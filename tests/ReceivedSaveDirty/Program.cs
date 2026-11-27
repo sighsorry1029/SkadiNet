@@ -48,7 +48,7 @@ internal static class Program
         catch(Exception ex){TextConsole.Error.WriteLine(ex);return 1;}
     }
 }
-internal static class Checks
+internal static partial class Checks
 {
     const BindingFlags F=BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Static|BindingFlags.Instance;
     static int checks; static ZDOMan manager; static ZRpc rpc; static ZDO ordinary,portal;
@@ -64,7 +64,7 @@ internal static class Checks
     {
         TextConsole.WriteLine("Original="+typeof(ZDO).Assembly.Location+" MVID="+typeof(ZDO).Module.ModuleVersionId);
         mod=Assembly.LoadFrom(args[0]);
-        if(args.Length>3)
+        if(args.Length>3 && args[3] != "--mods")
         {
             var fingerprint=mod.GetType("SkadiNet.CandidateCacheContract").GetMethod("Fingerprint",F);
             foreach(var item in new[]{Tuple.Create(typeof(ZDOMan),"RPC_ZDOData"),Tuple.Create(typeof(ZDOMan),"SetDirtySector"),
@@ -115,6 +115,7 @@ internal static class Checks
             MovementAndTombstones();
             HookBoundaries();
             ObserverBoundaries(plugin, observer, receive);
+            if (args.Length > 3) ReviewedReceiveMods(receive, args[4], args[5]);
             Check((bool)Invoke(reader,"CanOptimize"),"Reader optimization remains active after all receive cases");
             SetMaster(false);Setup();Receive(ordinary,2,20);
             Check(dirty[0].Count==0 && !portalDirty[0],"Master OFF preserves original receive marking");
@@ -286,6 +287,7 @@ internal static class Checks
         var net=(ZNet)Raw(typeof(ZNet));Static(typeof(ZNet),"m_instance",net);Static(typeof(ZNet),"m_isServer",true);
         Type peerType=typeof(ZDOMan).GetNestedType("ZDOPeer",F);object peer=Activator.CreateInstance(peerType,true);
         rpc=(ZRpc)Raw(typeof(ZRpc));var netPeer=(ZNetPeer)Raw(typeof(ZNetPeer));netPeer.m_rpc=rpc;netPeer.m_uid=777;
+        Set(net,"m_peers",new List<ZNetPeer>{netPeer});
         Set(peer,"m_peer",netPeer);IList peers=(IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(peerType));peers.Add(peer);Set(manager,"m_peers",peers);
         ordinary=NewZdo(1,1000);portal=NewZdo(2,2000);
         ((Dictionary<ZDOID,ZDO>)typeof(ZDOMan).GetField("m_objectsByID",F).GetValue(manager)).Add(ordinary.m_uid,ordinary);
